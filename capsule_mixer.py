@@ -1,5 +1,6 @@
 """Capsule Mixer: rule-based educational outfit suggester.
 Author: Dina Torabi (https://github.com/Dinameat)
+Copyright (c) 2026 Dina Torabi. Licensed under GPL-3.0-or-later (see LICENSE).
 
 Reads a synthetic wardrobe CSV and recommends up to three explainable outfits
 for a chosen occasion and weather condition using the Python standard library.

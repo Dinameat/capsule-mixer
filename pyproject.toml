@@ -4,6 +4,7 @@ version = "0.2.0"
 description = "Small, rule-based educational CLI that suggests explainable outfits from a synthetic wardrobe CSV."
 authors = [{ name = "Dina Torabi" }]
 license = { file = "LICENSE" }
+classifiers = ["License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)"]
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = []

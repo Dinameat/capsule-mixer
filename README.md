@@ -2,7 +2,7 @@
 
 **Created by Dina Torabi** — GitHub: [@Dinameat](https://github.com/Dinameat)
 
-> **Attribution:** This project was designed and built by Dina Torabi. If you reuse or adapt the code, please keep this credit and link back to [@Dinameat/capsule-mixer](https://github.com/Dinameat/capsule-mixer). Released under the [MIT License](LICENSE).
+> **Attribution:** This project was designed and built by Dina Torabi. If you reuse or adapt the code, please keep this credit and link back to [@Dinameat/capsule-mixer](https://github.com/Dinameat/capsule-mixer). Released under the [GNU GPL v3.0 or later](LICENSE): modified versions must stay open source under the same license and keep the author's name.
 
 A small, educational Python CLI project that suggests up to three explainable outfits — or packs a minimal multi-day capsule — from a **synthetic** wardrobe CSV.
 
@@ -274,4 +274,4 @@ python3 -m unittest discover -s tests -v
 
 ## Author & License
 
-Created by **Dina Torabi** ([@Dinameat](https://github.com/Dinameat)). Licensed under the [MIT License](LICENSE) — you may use and adapt it, including commercially, as long as the copyright notice and credit to Dina Torabi are kept.
+Created by **Dina Torabi** ([@Dinameat](https://github.com/Dinameat)). Licensed under the [GNU General Public License v3.0 or later](LICENSE) (GPL-3.0-or-later). You may use, modify and share it, including commercially, but any copy or modified version must keep the copyright notice and credit to Dina Torabi, and anything you distribute based on it must stay under the same GPL license with its source code available. You may not claim you wrote it or remove the author's name.
