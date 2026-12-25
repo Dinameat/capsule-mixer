@@ -1,113 +1,191 @@
 # Capsule Mixer
 
-A small, educational Python project that suggests a few outfits from a **synthetic** wardrobe CSV for a chosen occasion and weather.
+A small, educational Python CLI project that suggests up to three explainable outfits from a **synthetic** wardrobe CSV for a chosen occasion and weather.
 
-> **Status:** starter concept. No code or real wardrobe data yet. This is a rule-based baseline, not a trained AI stylist or professional styling advice.
+> **Status:** v1 rule-based baseline. Standard library only — no machine learning, no LLM, no external APIs, no web UI, and no real wardrobe data. This is an educational demo, not professional styling advice.
 
 ## Why this project
 
-FitRisk explored fit and sizing data. Capsule Mixer takes the next step: turning wardrobe items into simple, explainable outfit suggestions. It is a small portfolio project for practising Python basics, CSV handling, clean rules, tests, and clear documentation. The longer-term idea connects to DINA FormAI's conversational stylist direction, but this first version stays deliberately small.
+FitRisk explored fit and sizing data. Capsule Mixer takes the next step: turning wardrobe items into simple, transparent outfit suggestions. It is a small portfolio project for practising Python basics, CSV validation, deterministic rule engines, unit testing, and clear documentation.
 
-## What the first version will do
+## Requirements
 
-The user runs a command-line program and chooses an occasion and a weather condition. The program reads a synthetic wardrobe CSV and prints **three outfit suggestions**. Each suggestion includes the selected items and a short reason.
+- Python `3.11+` recommended (standard library only; no `pip` installs needed).
+- Also compatible with Python `3.9+` via `from __future__ import annotations`.
 
-Example:
+## How to run
 
-```text
-Occasion: office
-Weather: cool
-
-Outfit 1
-- top: white cotton shirt
-- bottom: navy wool trousers
-- shoes: black leather loafers
-Why: smart-casual pieces that suit a cool office day.
-
-Outfit 2
-...
+```bash
+python3 capsule_mixer.py --occasion office --weather cool
 ```
 
-The first version uses transparent rules, not machine learning.
+Optional flags:
 
-## Synthetic dataset
+- `--data path/to/wardrobe.csv` — use a custom CSV (default: `data/wardrobe.csv` next to `capsule_mixer.py`).
+- `--json` — print deterministic, indented JSON instead of plain text.
 
-The repository will include a made-up `wardrobe.csv` with about 12–15 items. Do not put real purchase history, body measurements, photos, or personal wardrobe details in the public repo.
+Valid inputs:
 
-| Column | Meaning | Example |
+- `--occasion`: `office`, `casual`, `smart-casual`
+- `--weather`: `hot`, `warm`, `mild`, `cool`, `cold`
+- Season aliases also accepted for `--weather`: `spring` (`mild`), `summer` (`hot`), `autumn` (`cool`), `winter` (`cold`). When used, the CLI notes the mapping in the output header.
+
+Exit codes:
+
+- `0`: at least one valid outfit found and printed.
+- `1`: valid CLI arguments and CSV, but no outfit could be built (with a clear explanation of the gap).
+- `2`: invalid CLI argument, missing CSV file, or CSV schema/validation error (printed to `stderr`).
+
+## Sample output
+
+### `office` / `cool`
+
+```text
+$ python3 capsule_mixer.py --occasion office --weather cool
+Occasion: office | Weather: cool (season: autumn; target warmth: 4/5)
+
+Outfit 1 — score 10/10 (warmth 4/4, color 4/4, completeness 2/2)
+- top: navy merino wool (top_02)
+- bottom: navy wool (bottom_01)
+- shoes: black leather (shoes_01)
+- outerwear: camel wool (outer_01)
+Why: Office pieces for cool weather: all-neutral palette, average warmth 4/5 vs target 4/5, includes matching outerwear.
+
+Outfit 2 — score 10/10 (warmth 4/4, color 4/4, completeness 2/2)
+- top: navy merino wool (top_02)
+- bottom: navy wool (bottom_01)
+- shoes: brown suede (shoes_03)
+- outerwear: camel wool (outer_01)
+Why: Office pieces for cool weather: all-neutral palette, average warmth 4.25/5 vs target 4/5, includes matching outerwear.
+
+Outfit 3 — score 9/10 (warmth 4/4, color 3/4, completeness 2/2)
+- top: white cotton (top_01)
+- bottom: navy wool (bottom_01)
+- shoes: black leather (shoes_01)
+- outerwear: camel wool (outer_01)
+Why: Office pieces for cool weather: all-neutral palette, average warmth 3.5/5 vs target 4/5, includes matching outerwear.
+```
+
+### `casual` / `summer` (season alias)
+
+```text
+$ python3 capsule_mixer.py --occasion casual --weather summer
+Occasion: casual | Weather: hot (from season alias 'summer'; season: summer; target warmth: 1/5)
+
+Outfit 1 — score 10/10 (warmth 4/4, color 4/4, completeness 2/2)
+- top: beige linen (top_03)
+- bottom: cream linen (bottom_04)
+- shoes: white leather (shoes_02)
+Why: Casual pieces for hot weather: all-neutral palette, average warmth 1.33/5 vs target 1/5, light core set.
+
+Outfit 2 — score 10/10 (warmth 4/4, color 4/4, completeness 2/2)
+- top: black ribbed cotton (top_04)
+- bottom: cream linen (bottom_04)
+- shoes: white leather (shoes_02)
+Why: Casual pieces for hot weather: all-neutral palette, average warmth 1.33/5 vs target 1/5, light core set.
+
+Outfit 3 — score 9/10 (warmth 3/4, color 4/4, completeness 2/2)
+- top: beige linen (top_03)
+- bottom: beige cotton twill (bottom_02)
+- shoes: white leather (shoes_02)
+Why: Casual pieces for hot weather: all-neutral palette, average warmth 2/5 vs target 1/5, light core set.
+```
+
+### `formal` / `summer` (invalid occasion)
+
+```text
+$ python3 capsule_mixer.py --occasion formal --weather summer
+Error: invalid occasion 'formal'. Choose from: casual, office, smart-casual.
+```
+
+## Weather mapping
+
+Defined directly in `capsule_mixer.py` so it is easy to read and edit:
+
+| Weather | Matching season(s) | Target warmth (1–5) | Auto-outerwear? |
+|---|---|---|---|
+| `hot` | `summer` | `1` | no |
+| `warm` | `spring`, `summer` | `2` | no |
+| `mild` | `spring`, `autumn` | `3` | no |
+| `cool` | `autumn` | `4` | yes (when matching piece exists) |
+| `cold` | `winter` | `5` | yes (when matching piece exists) |
+
+Season aliases: `spring` → `mild`, `summer` → `hot`, `autumn` → `cool`, `winter` → `cold`.
+
+## Outfit rules and scoring
+
+### Hard rules
+
+- Every outfit requires exactly one `top`, one `bottom`, and one pair of `shoes`. `outerwear` and `accessory` are optional.
+- Every item must match the requested occasion (`all` or includes the occasion) and at least one mapped season (`all` or includes a mapped season).
+- No color may appear more than **2 times** in the same outfit.
+- Never invent an item that is not in the CSV. If no valid outfit exists, explain whether the wardrobe is empty, no items match the occasion/season, a required category is missing, or every combination exceeds the color-repeat limit.
+- For `cool` and `cold`, matching `outerwear` is added automatically when available. If none matches (or outerwear breaks the color limit), the outfit is returned with a note stating it is lighter than ideal.
+- Results are deterministic: at most **3** distinct `(top, bottom, shoes)` core outfits, sorted by score then item IDs.
+
+### 10-point score formula
+
+| Component | Max points | How it is scored |
 |---|---|---|
-| `item_id` | Short unique ID | `top_01` |
-| `category` | `top`, `bottom`, `outerwear`, `shoes`, or `accessory` | `top` |
-| `color` | Simple color name | `white` |
-| `fabric` | Material name | `cotton` |
-| `season` | Comma-separated seasons or `all` | `spring,summer` |
-| `occasion` | Comma-separated occasions or `all` | `office,casual` |
-| `warmth` | Rough warmth score from 1 (light) to 5 (warm) | `2` |
+| Warmth match | `4` | `diff = abs(avg_warmth - target_warmth)`: `≤ 0.5` → `4`, `≤ 1.0` → `3`, `≤ 1.5` → `2`, `≤ 2.5` → `1`, else `0` |
+| Color harmony | `4` | Neutrals (`white`, `black`, `navy`, `beige`, `cream`, `brown`, `camel`); any other color counts as an accent. `≤ 1` accent and `≤ 3` unique colors → `4`; `≤ 1` accent → `3`; `2` accents → `1`; `3+` accents → `0` |
+| Completeness | `2` | Required core (`top` + `bottom` + `shoes`) → `1`; weather-appropriate layering (`outerwear` present for `cool`/`cold`, absent for `hot`/`warm`/`mild`) → `+1` |
 
-All values are invented for practice. The dataset is not a real inventory or a validated taxonomy.
+These thresholds are simple baseline assumptions for learning and comparison, not universal styling rules.
 
-## Rule-based baseline
+## Synthetic dataset & validation
 
-A valid outfit needs at least:
+`data/wardrobe.csv` contains 15 synthetic items (`5` tops, `4` bottoms, `3` shoes, `2` outerwear, `1` accessory). See `data/data_dictionary.md` for full column rules.
 
-1. One `top`
-2. One `bottom`
-3. One pair of `shoes`
+The loader validates:
 
-Optional outerwear or accessories can be added later. Start with these rules:
+- Exact header columns and order: `item_id,category,color,fabric,season,occasion,warmth`.
+- Non-empty, unique, lowercase `item_id` with no spaces.
+- Allowed lowercase `category` (`top`, `bottom`, `outerwear`, `shoes`, `accessory`).
+- Single lowercase `color` name (no commas or `#` codes) and lowercase `fabric`.
+- `season` and `occasion` are `all` or comma-separated allowed lowercase values with no spaces or duplicates.
+- Integer `warmth` from `1` to `5`.
+- No empty cells or extra/missing values. All errors are collected with CSV row numbers and reported together.
 
-- Every item must fit the requested occasion.
-- Every item must fit the requested weather or season.
-- Do not repeat the same color more than twice in one outfit.
-- Prefer a small color palette, such as one neutral plus one accent.
-- Return no more than three outfits.
-- If the wardrobe does not contain enough matching pieces, say what is missing instead of inventing an item.
-- Show a short explanation for every suggestion.
+Do not put real purchase history, body measurements, photos, or personal wardrobe details in the public repository.
 
-Keep the first thresholds simple and visible in code. Treat them as temporary assumptions, not universal fashion rules.
-
-## Suggested project structure
+## Project structure
 
 ```text
 capsule-mixer/
 ├── README.md
-├── data/
-│   ├── wardrobe.csv
-│   └── data_dictionary.md
 ├── capsule_mixer.py
+├── data/
+│   ├── data_dictionary.md
+│   └── wardrobe.csv
 └── tests/
     └── test_capsule_mixer.py
 ```
 
-## Milestones
+## Running tests
 
-1. Write `data_dictionary.md` and create `wardrobe.csv` with 10–12 synthetic items.
-2. Read the CSV in Python and validate the required columns.
-3. Implement the outfit-matching rules in small functions.
-4. Print three suggestions with reasons.
-5. Add tests for an empty wardrobe, an unknown category, a missing occasion match, and an incomplete outfit.
-6. Write a short results section with sample output and limitations.
+```bash
+python3 -m unittest discover -s tests -v
+```
 
-## First session — one hour
-
-- **Cycle 1 (25 minutes):** define the dataset fields and create 10–12 synthetic wardrobe items.
-- **Break (5 minutes).**
-- **Cycle 2 (25 minutes):** write `data_dictionary.md` and a short list of the first three rules you will implement.
-- **Break (5 minutes).**
-- **Last 5 minutes:** record what you finished, one blocker, and the single next step.
-
-First concrete output: `data/data_dictionary.md` and `data/wardrobe.csv`.
+The suite covers valid loading, every CSV validation error (including multi-row error collection), empty wardrobe, missing occasion, missing category, color-repeat cap, season/occasion filtering, outerwear fallback notes, determinism, JSON output, and CLI error handling.
 
 ## Limitations
 
-- The wardrobe is synthetic and tiny.
-- Rules reflect the maker's assumptions, not expert styling advice.
-- Color names and fabric categories are simplified.
+- The wardrobe is synthetic and tiny (15 items).
+- Labels show `color fabric (item_id)` rather than garment nouns like "shirt" or "loafers" because the CSV does not contain garment names.
+- Rules and neutral-color groupings reflect simple assumptions, not expert styling advice.
 - No user accounts, photos, shopping links, or real body data.
-- No accuracy claims: this is an explainable rule-based demo.
+- No accuracy claims: this is an explainable, rule-based educational demo.
 
 ## فارسی — خلاصه
 
-**Capsule Mixer** یک پروژهٔ کوچک آموزشی با پایتون است که از یک فایل CSV ساختگی از کمد لباس، برای یک موقعیت و آب‌وهوای مشخص سه ست پیشنهادی با دلیل بیرون می‌دهد. نسخهٔ اول قاعده‌محور است و از یادگیری ماشین استفاده نمی‌کند.
+**Capsule Mixer** یک پروژهٔ کوچک آموزشی با پایتون (فقط با کتابخانهٔ استاندارد، بدون یادگیری ماشین یا API خارجی) است که از یک فایل CSV ساختگی از کمد لباس، برای یک موقعیت و آب‌وهوای مشخص تا **سه ست پیشنهادی** با دلیل و ریزامتیاز برمی‌گرداند.
 
-داده‌ها باید کاملاً ساختگی باشند و هیچ اطلاعات واقعی کمد، خرید یا اندازه‌های بدن در مخزن عمومی قرار نگیرد. اولین قدم این است که `data_dictionary.md` نوشته شود و ۱۰ تا ۱۲ قلم لباس ساختگی در `wardrobe.csv` ثبت شود. در هر جلسه یک خروجی کوچک بساز، مستند و commit کن و نتیجه و قدم بعدی را ثبت کن.
+- **اجرا:** `python3 capsule_mixer.py --occasion office --weather cool` (گزینه‌های اختیاری: `--data` برای مسیر فایل CSV و `--json` برای خروجی JSON).
+- **اعتبارسنجی:** تمام قواعد `data_dictionary.md` بررسی می‌شوند و همهٔ خطاها همراه با شمارهٔ سطر گزارش می‌شوند.
+- **قاعده‌محور و قابل‌توضیح:** هر ست شامل یک `top`، یک `bottom` و یک `shoes` است؛ در هوای `cool` و `cold` در صورت وجود، `outerwear` مناسب خودکار اضافه می‌شود، هیچ رنگی بیش از دو بار تکرار نمی‌شود و ست‌ها بر اساس امتیاز ۱۰نمره‌ای (گرمی، هماهنگی رنگ و کامل‌بودن) به‌صورت قطعی (deterministic) رتبه‌بندی می‌شوند.
+- **نام‌های مستعار فصل:** برای راحتی، `spring`، `summer`، `autumn` و `winter` هم در `--weather` پذیرفته و به نزدیک‌ترین وضعیت آب‌وهوا نگاشت می‌شوند.
+- **تست‌ها:** `python3 -m unittest discover -s tests -v`
+
+داده‌ها کاملاً ساختگی هستند و این نسخه صرفاً یک نمونهٔ آموزشی قاعده‌محور است، نه مشاورهٔ حرفه‌ای استایل.
