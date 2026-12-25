@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from collections import Counter
-from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
-from pathlib import Path
 import tempfile
 import unittest
+from collections import Counter
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest import mock
 
 import capsule_mixer

@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install ruff
+        run: python -m pip install --upgrade ruff
+
+      - name: Run ruff lint
+        run: ruff check .
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Smoke-test CLI commands
+        run: |
+          python capsule_mixer.py --occasion office --weather cool
+          python capsule_mixer.py --occasion casual --weather mild --rain
+          python capsule_mixer.py --occasion office --weather cool --diverse
+          python capsule_mixer.py --plan "office:cool,smart-casual:cool,casual:mild:rain"

@@ -7,15 +7,16 @@ for a chosen occasion and weather condition using the Python standard library.
 from __future__ import annotations
 
 import argparse
-from collections import Counter
 import csv
-from dataclasses import dataclass
 import io
-from itertools import product
 import json
-from pathlib import Path
 import sys
-from typing import Any, Sequence
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
+from itertools import product
+from pathlib import Path
+from typing import Any
 
 REQUIRED_COLUMNS: tuple[str, ...] = (
     "item_id",
@@ -267,9 +268,9 @@ def load_wardrobe(csv_path: Path | str) -> list[Item]:
                     f"Row {row_number}: empty cell(s) in column(s): {', '.join(empty_fields)}."
                 )
 
-            def has_value(column: str) -> bool:
+            def has_value(column: str, row: dict[str, Any] = raw_row) -> bool:
                 """True when the cell exists and is not empty, so it can be validated."""
-                value = raw_row.get(column)
+                value = row.get(column)
                 return value is not None and value.strip() != ""
 
             item_id = raw_row.get("item_id") or ""
@@ -636,8 +637,11 @@ def _select_diverse_outfits(
     used_ids: set[str] = {item.item_id for item in selected[0].items}
 
     while remaining and len(selected) < max_outfits:
-        def diversity_key(outfit: Outfit) -> tuple[int, int, int, int, int, int, tuple[str, ...]]:
-            reused = sum(1 for item in outfit.items if item.item_id in used_ids)
+        def diversity_key(
+            outfit: Outfit,
+            seen_ids: set[str] = used_ids,
+        ) -> tuple[int, int, int, int, int, int, tuple[str, ...]]:
+            reused = sum(1 for item in outfit.items if item.item_id in seen_ids)
             adjusted_score = outfit.score.total - reused
             return (-adjusted_score, reused, *_rank_key(outfit))
 
@@ -990,9 +994,12 @@ def pack_capsule(
     chosen_days: list[PackedDay] = []
 
     for day, resolved_weather, seasons, candidates in evaluated:
-        def pack_key(outfit: Outfit) -> tuple[int, int, int, int, int, tuple[str, ...]]:
+        def pack_key(
+            outfit: Outfit,
+            already_packed: set[str] = packed_ids,
+        ) -> tuple[int, int, int, int, int, tuple[str, ...]]:
             new_items = sum(
-                1 for item in outfit.items if item.item_id not in packed_ids
+                1 for item in outfit.items if item.item_id not in already_packed
             )
             return (new_items, *_rank_key(outfit))
 
