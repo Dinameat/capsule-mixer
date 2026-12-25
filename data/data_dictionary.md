@@ -13,6 +13,7 @@
 | Column | Type | Required | Allowed values / format | Example | Notes |
 |---|---|---|---|---|---|
 | `item_id` | string | yes | `top_01`–`top_05`, `bottom_01`–`bottom_04`, `shoes_01`–`shoes_03`, `outer_01`–`outer_02`, `acc_01` | `top_01` | Unique, lowercase, no spaces. Prefix matches the category. |
+| `name` | string | no | Free text, lowercase | `white cotton shirt` | Optional synthetic label for friendlier CLI output. If omitted or blank, output falls back to `color fabric (item_id)`. |
 | `category` | string | yes | `top`, `bottom`, `outerwear`, `shoes`, `accessory` | `top` | Lowercase only. No synonyms such as `shirt`, `pants`, or `footwear`. |
 | `color` | string | yes | `white`, `navy`, `beige`, `black`, `olive`, `blue`, `cream`, `brown`, `camel`, `burgundy` | `white` | One simple lowercase color name per item. No color codes or multi-color values. |
 | `fabric` | string | yes | Free text, lowercase | `merino wool` | Main material only. Keep it short; do not list percentages or care instructions. |
@@ -47,12 +48,12 @@ The scale is an invented, rough guide for the matching rules. It is not a fabric
 
 Use these checks in the loader and in tests:
 
-1. The header must contain exactly these columns: `item_id`, `category`, `color`, `fabric`, `season`, `occasion`, `warmth`.
+1. The header must contain all required columns in order (`item_id`, `category`, `color`, `fabric`, `season`, `occasion`, `warmth`) and may optionally include `name`. No unknown or duplicate columns are allowed.
 2. `item_id` must be non-empty and unique.
 3. `category` must be one of the five allowed values.
 4. `season` and `occasion` must be either `all` or a comma-separated list of allowed lowercase values with no spaces.
 5. `warmth` must be an integer from 1 to 5.
-6. No cell may be empty. Reject the row with a clear error instead of guessing a value.
+6. No required cell may be empty. Reject the row with a clear error instead of guessing a value. An optional `name` cell may be blank.
 7. Keep all values lowercase so matching is simple and predictable.
 
 ## How the first version uses the data

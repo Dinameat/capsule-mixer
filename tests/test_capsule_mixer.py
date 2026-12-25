@@ -29,8 +29,32 @@ class LoadWardrobeTests(unittest.TestCase):
         items = capsule_mixer.load_wardrobe(capsule_mixer.DEFAULT_DATA_PATH)
         self.assertEqual(len(items), 15)
         self.assertEqual(items[0].item_id, "top_01")
+        self.assertEqual(items[0].name, "white cotton shirt")
+        self.assertEqual(items[0].display_label(), "white cotton shirt (top_01)")
         self.assertEqual(items[0].warmth, 2)
         self.assertEqual(items[0].occasions, ("office", "smart-casual"))
+
+    def test_optional_name_blank_falls_back_to_color_and_fabric(self) -> None:
+        content = (
+            "item_id,name,category,color,fabric,season,occasion,warmth\n"
+            "top_01,,top,white,cotton,all,office,2\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_temp_csv(tmp, content)
+            items = capsule_mixer.load_wardrobe(path)
+        self.assertIsNone(items[0].name)
+        self.assertEqual(items[0].display_label(), "white cotton (top_01)")
+
+    def test_uppercase_optional_name_raises_validation_error(self) -> None:
+        content = (
+            "item_id,name,category,color,fabric,season,occasion,warmth\n"
+            "top_01,White Shirt,top,white,cotton,all,office,2\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_temp_csv(tmp, content)
+            with self.assertRaises(capsule_mixer.WardrobeValidationError) as ctx:
+                capsule_mixer.load_wardrobe(path)
+        self.assertIn("name", str(ctx.exception))
 
     def test_header_only_csv_loads_empty_list(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

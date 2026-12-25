@@ -1,16 +1,16 @@
-item_id,category,color,fabric,season,occasion,warmth
-top_01,top,white,cotton,all,"office,smart-casual",2
-top_02,top,navy,merino wool,"autumn,winter","office,casual,smart-casual",4
-top_03,top,beige,linen,"spring,summer","office,casual",1
-top_04,top,black,ribbed cotton,summer,casual,1
-top_05,top,olive,cotton,all,casual,2
-bottom_01,bottom,navy,wool,"autumn,winter","office,smart-casual",4
-bottom_02,bottom,beige,cotton twill,all,"office,casual",3
-bottom_03,bottom,blue,denim,"autumn,winter",casual,3
-bottom_04,bottom,cream,linen,"spring,summer","office,casual",1
-shoes_01,shoes,black,leather,all,"office,smart-casual",3
-shoes_02,shoes,white,leather,all,casual,2
-shoes_03,shoes,brown,suede,"autumn,winter","office,casual",4
-outer_01,outerwear,camel,wool,"autumn,winter","office,casual",5
-outer_02,outerwear,navy,technical fabric,"spring,autumn","casual,smart-casual",3
-acc_01,accessory,burgundy,silk,all,"office,casual",1
+item_id,name,category,color,fabric,season,occasion,warmth
+top_01,white cotton shirt,top,white,cotton,all,"office,smart-casual",2
+top_02,navy merino wool sweater,top,navy,merino wool,"autumn,winter","office,casual,smart-casual",4
+top_03,beige linen shirt,top,beige,linen,"spring,summer","office,casual",1
+top_04,black ribbed cotton tee,top,black,ribbed cotton,summer,casual,1
+top_05,olive cotton tee,top,olive,cotton,all,casual,2
+bottom_01,navy wool trousers,bottom,navy,wool,"autumn,winter","office,smart-casual",4
+bottom_02,beige cotton twill chinos,bottom,beige,cotton twill,all,"office,casual",3
+bottom_03,blue denim jeans,bottom,blue,denim,"autumn,winter",casual,3
+bottom_04,cream linen trousers,bottom,cream,linen,"spring,summer","office,casual",1
+shoes_01,black leather loafers,shoes,black,leather,all,"office,smart-casual",3
+shoes_02,white leather sneakers,shoes,white,leather,all,casual,2
+shoes_03,brown suede derby shoes,shoes,brown,suede,"autumn,winter","office,casual",4
+outer_01,camel wool coat,outerwear,camel,wool,"autumn,winter","office,casual",5
+outer_02,navy technical shell jacket,outerwear,navy,technical fabric,"spring,autumn","casual,smart-casual",3
+acc_01,burgundy silk scarf,accessory,burgundy,silk,all,"office,casual",1

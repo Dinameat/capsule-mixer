@@ -26,6 +26,7 @@ REQUIRED_COLUMNS: tuple[str, ...] = (
     "occasion",
     "warmth",
 )
+OPTIONAL_COLUMNS: tuple[str, ...] = ("name",)
 REQUIRED_CATEGORIES: tuple[str, ...] = ("top", "bottom", "shoes")
 ALLOWED_CATEGORIES: frozenset[str] = frozenset(
     {"top", "bottom", "outerwear", "shoes", "accessory"}
@@ -93,6 +94,7 @@ class Item:
     seasons: tuple[str, ...]
     occasions: tuple[str, ...]
     warmth: int
+    name: str | None = None
 
     def matches_occasion(self, occasion: str) -> bool:
         """Return True if this item fits the requested occasion."""
@@ -106,6 +108,8 @@ class Item:
 
     def display_label(self) -> str:
         """Return a factual label built only from CSV columns."""
+        if self.name:
+            return f"{self.name} ({self.item_id})"
         return f"{self.color} {self.fabric} ({self.item_id})"
 
 
@@ -182,7 +186,7 @@ def _parse_warmth(raw_value: str, row_number: int) -> tuple[int | None, str | No
 
 
 def _validate_header(fieldnames: Sequence[str] | None) -> list[str]:
-    """Validate that the CSV header contains exactly the required columns.
+    """Validate required columns plus optional allowed columns.
 
     Column order is not enforced; columns are read by name.
     """
@@ -190,9 +194,10 @@ def _validate_header(fieldnames: Sequence[str] | None) -> list[str]:
         return ["Header row is missing; file is empty."]
 
     actual = list(fieldnames)
+    allowed = set(REQUIRED_COLUMNS) | set(OPTIONAL_COLUMNS)
     errors: list[str] = []
     missing = [col for col in REQUIRED_COLUMNS if col not in actual]
-    extra = [col for col in actual if col not in REQUIRED_COLUMNS]
+    extra = [col for col in actual if col not in allowed]
     duplicates = sorted({col for col in actual if actual.count(col) > 1})
 
     if missing:
@@ -327,6 +332,17 @@ def load_wardrobe(csv_path: Path | str) -> list[Item]:
                 if warmth_error:
                     row_errors.append(warmth_error)
 
+            name: str | None = None
+            raw_name = raw_row.get("name")
+            if raw_name is not None and raw_name != "":
+                if raw_name != raw_name.lower() or raw_name.strip() != raw_name:
+                    row_errors.append(
+                        f"Row {row_number}: optional 'name' must be lowercase "
+                        f"without leading/trailing spaces (got {raw_name!r})."
+                    )
+                else:
+                    name = raw_name
+
             if row_errors:
                 errors.extend(row_errors)
                 continue
@@ -344,6 +360,7 @@ def load_wardrobe(csv_path: Path | str) -> list[Item]:
                     seasons=seasons,
                     occasions=occasions,
                     warmth=warmth,
+                    name=name,
                 )
             )
 
@@ -752,6 +769,7 @@ def format_result_json(result: RecommendationResult) -> str:
                 "items": [
                     {
                         "item_id": item.item_id,
+                        "name": item.name,
                         "category": item.category,
                         "color": item.color,
                         "fabric": item.fabric,
