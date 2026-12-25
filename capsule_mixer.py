@@ -66,6 +66,10 @@ OUTERWEAR_WEATHER: frozenset[str] = frozenset({"cool", "cold"})
 NEUTRAL_COLORS: frozenset[str] = frozenset(
     {"white", "black", "navy", "beige", "cream", "brown", "camel"}
 )
+# Simple fabric rules used only when --rain is enabled.
+RAIN_SENSITIVE_FABRICS: frozenset[str] = frozenset({"suede", "linen", "silk"})
+RAIN_PROTECTIVE_FABRICS: frozenset[str] = frozenset({"technical fabric"})
+RAIN_TOLERANT_SHOE_FABRICS: frozenset[str] = frozenset({"leather"})
 MAX_SAME_COLOR: int = 2
 MAX_OUTFITS: int = 3
 
@@ -372,7 +376,11 @@ def load_wardrobe(csv_path: Path | str) -> list[Item]:
 
 @dataclass(frozen=True)
 class ScoreBreakdown:
-    """Transparent 10-point score breakdown for a candidate outfit."""
+    """Transparent score breakdown for a candidate outfit.
+
+    Base score is out of 10 (warmth 0-4, color 0-4, completeness 0-2).
+    When --rain is enabled, rain_points adds transparent fabric adjustments.
+    """
 
     warmth_points: int
     color_points: int
@@ -381,11 +389,17 @@ class ScoreBreakdown:
     target_warmth: int
     accent_colors: tuple[str, ...]
     unique_color_count: int
+    rain_points: int = 0
 
     @property
     def total(self) -> int:
-        """Total score out of 10."""
-        return self.warmth_points + self.color_points + self.completeness_points
+        """Total score (10-point base plus any rain fabric adjustment)."""
+        return (
+            self.warmth_points
+            + self.color_points
+            + self.completeness_points
+            + self.rain_points
+        )
 
 
 @dataclass(frozen=True)
@@ -409,6 +423,7 @@ class RecommendationResult:
     outfits: tuple[Outfit, ...]
     message: str | None = None
     requested_weather: str | None = None
+    rain: bool = False
 
 
 def resolve_weather(raw_weather: str) -> str:
@@ -434,13 +449,22 @@ def has_valid_color_counts(
     return all(count <= max_same_color for count in counts.values())
 
 
-def score_outfit(items: Sequence[Item], weather: str) -> ScoreBreakdown:
-    """Score an outfit out of 10 using visible, editable baseline rules.
+def score_outfit(
+    items: Sequence[Item],
+    weather: str,
+    rain: bool = False,
+) -> ScoreBreakdown:
+    """Score an outfit using visible, editable baseline rules.
 
-    Points breakdown (max 10):
+    Base points breakdown (max 10):
     - Warmth match (0-4): closeness of average item warmth to target warmth.
     - Color harmony (0-4): prefers neutrals plus at most one accent color.
     - Completeness (0-2): required core (1) + weather-appropriate layering (1).
+
+    Optional rain adjustment (when rain=True):
+    - -2 per item in RAIN_SENSITIVE_FABRICS (suede, linen, silk).
+    - +2 for outerwear in RAIN_PROTECTIVE_FABRICS (technical fabric).
+    - +1 for shoes in RAIN_TOLERANT_SHOE_FABRICS (leather).
     """
     target_warmth = WEATHER_TO_TARGET_WARMTH[weather]
     avg_warmth = sum(item.warmth for item in items) / len(items)
@@ -473,13 +497,29 @@ def score_outfit(items: Sequence[Item], weather: str) -> ScoreBreakdown:
     categories = {item.category for item in items}
     has_core = all(category in categories for category in REQUIRED_CATEGORIES)
     has_outerwear = "outerwear" in categories
+    has_rain_shell = any(
+        item.category == "outerwear" and item.fabric in RAIN_PROTECTIVE_FABRICS
+        for item in items
+    )
     needs_outerwear = weather in OUTERWEAR_WEATHER
 
     completeness_points = 1 if has_core else 0
-    if (needs_outerwear and has_outerwear) or (
-        not needs_outerwear and not has_outerwear
+    if (
+        (needs_outerwear and has_outerwear)
+        or (not needs_outerwear and not has_outerwear)
+        or (rain and has_rain_shell)
     ):
         completeness_points += 1
+
+    rain_points = 0
+    if rain:
+        for item in items:
+            if item.fabric in RAIN_SENSITIVE_FABRICS:
+                rain_points -= 2
+            if item.category == "outerwear" and item.fabric in RAIN_PROTECTIVE_FABRICS:
+                rain_points += 2
+            if item.category == "shoes" and item.fabric in RAIN_TOLERANT_SHOE_FABRICS:
+                rain_points += 1
 
     return ScoreBreakdown(
         warmth_points=warmth_points,
@@ -489,6 +529,7 @@ def score_outfit(items: Sequence[Item], weather: str) -> ScoreBreakdown:
         target_warmth=target_warmth,
         accent_colors=accent_colors,
         unique_color_count=len(unique_colors),
+        rain_points=rain_points,
     )
 
 
@@ -497,6 +538,7 @@ def build_reason(
     occasion: str,
     weather: str,
     score: ScoreBreakdown,
+    rain: bool = False,
 ) -> str:
     """Build a short, plain-language explanation for a suggested outfit."""
     categories = {item.category for item in items}
@@ -514,15 +556,31 @@ def build_reason(
         layer_text = "includes matching outerwear"
     elif weather in OUTERWEAR_WEATHER:
         layer_text = "lighter than ideal (no matching outerwear)"
+    elif rain and any(
+        item.category == "outerwear" and item.fabric in RAIN_PROTECTIVE_FABRICS
+        for item in items
+    ):
+        layer_text = "adds rain-friendly outerwear"
     elif "accessory" in categories:
         layer_text = "includes an optional accessory"
     else:
         layer_text = "light core set"
 
-    return (
+    reason = (
         f"{occasion.capitalize()} pieces for {weather} weather: "
         f"{palette_text}, {warmth_text}, {layer_text}."
     )
+    if rain:
+        sensitive = [
+            f"{item.fabric} ({item.item_id})"
+            for item in items
+            if item.fabric in RAIN_SENSITIVE_FABRICS
+        ]
+        if sensitive:
+            reason += f" Rain caution: {', '.join(sensitive)}."
+        else:
+            reason += " Rain-friendly fabrics."
+    return reason
 
 
 def _rank_key(outfit: Outfit) -> tuple[int, int, int, int, tuple[str, ...]]:
@@ -536,61 +594,70 @@ def _rank_key(outfit: Outfit) -> tuple[int, int, int, int, tuple[str, ...]]:
     )
 
 
-def recommend_outfits(
+def _select_diverse_outfits(
+    ranked_candidates: Sequence[Outfit],
+    max_outfits: int,
+) -> tuple[Outfit, ...]:
+    """Greedily pick outfits that balance score with low item overlap."""
+    if not ranked_candidates or max_outfits <= 0:
+        return ()
+
+    remaining = list(ranked_candidates)
+    selected: list[Outfit] = [remaining.pop(0)]
+    used_ids: set[str] = {item.item_id for item in selected[0].items}
+
+    while remaining and len(selected) < max_outfits:
+        def diversity_key(outfit: Outfit) -> tuple[int, int, int, int, int, int, tuple[str, ...]]:
+            reused = sum(1 for item in outfit.items if item.item_id in used_ids)
+            adjusted_score = outfit.score.total - reused
+            return (-adjusted_score, reused, *_rank_key(outfit))
+
+        remaining.sort(key=diversity_key)
+        chosen = remaining.pop(0)
+        selected.append(chosen)
+        used_ids.update(item.item_id for item in chosen.items)
+
+    return tuple(selected)
+
+
+def _evaluate_candidates(
     items: Sequence[Item],
     occasion: str,
     weather: str,
-    max_outfits: int = MAX_OUTFITS,
-) -> RecommendationResult:
-    """Recommend up to max_outfits distinct outfits for occasion and weather."""
-    requested_weather = weather
-    weather = resolve_weather(weather)
-
+    *,
+    requested_weather: str,
+    rain: bool = False,
+) -> tuple[list[Outfit], str | None]:
+    """Return sorted best outfit per (top, bottom, shoes) core or a gap message."""
     seasons = WEATHER_TO_SEASONS[weather]
-    target_warmth = WEATHER_TO_TARGET_WARMTH[weather]
     seasons_text = "/".join(seasons)
 
     if not items:
-        return RecommendationResult(
-            occasion=occasion,
-            weather=weather,
-            seasons=seasons,
-            target_warmth=target_warmth,
-            outfits=(),
-            message="No items in the wardrobe CSV. Add synthetic items before requesting outfits.",
-            requested_weather=requested_weather,
+        return (
+            [],
+            "No items in the wardrobe CSV. Add synthetic items before requesting outfits.",
         )
 
     occasion_matches = [item for item in items if item.matches_occasion(occasion)]
     if not occasion_matches:
-        return RecommendationResult(
-            occasion=occasion,
-            weather=weather,
-            seasons=seasons,
-            target_warmth=target_warmth,
-            outfits=(),
-            message=(
+        return (
+            [],
+            (
                 f"No items match the '{occasion}' occasion. "
                 f"Add items tagged with '{occasion}' or 'all'."
             ),
-            requested_weather=requested_weather,
         )
 
     matching_items = [
         item for item in occasion_matches if item.matches_season(seasons)
     ]
     if not matching_items:
-        return RecommendationResult(
-            occasion=occasion,
-            weather=weather,
-            seasons=seasons,
-            target_warmth=target_warmth,
-            outfits=(),
-            message=(
+        return (
+            [],
+            (
                 f"No items match both the '{occasion}' occasion and "
                 f"'{weather}' weather (season: {seasons_text})."
             ),
-            requested_weather=requested_weather,
         )
 
     by_category: dict[str, list[Item]] = {
@@ -607,17 +674,12 @@ def recommend_outfits(
     ]
     if missing_categories:
         missing_text = ", ".join(missing_categories)
-        return RecommendationResult(
-            occasion=occasion,
-            weather=weather,
-            seasons=seasons,
-            target_warmth=target_warmth,
-            outfits=(),
-            message=(
+        return (
+            [],
+            (
                 f"Missing required category for '{occasion}' in '{weather}' "
                 f"weather (season: {seasons_text}): {missing_text}."
             ),
-            requested_weather=requested_weather,
         )
 
     tops = by_category["top"]
@@ -626,11 +688,16 @@ def recommend_outfits(
     outerwear_list = by_category["outerwear"]
     accessory_list = by_category["accessory"]
     needs_outerwear = weather in OUTERWEAR_WEATHER
+    rain_shells = [
+        outer for outer in outerwear_list if outer.fabric in RAIN_PROTECTIVE_FABRICS
+    ]
 
     best_per_core: list[Outfit] = []
     for top, bottom, shoes in product(tops, bottoms, shoes_list):
         if needs_outerwear and outerwear_list:
             outer_choices: list[Item | None] = list(outerwear_list)
+        elif rain and rain_shells:
+            outer_choices = [None, *rain_shells]
         else:
             outer_choices = [None]
 
@@ -652,8 +719,8 @@ def recommend_outfits(
             if not has_valid_color_counts(chosen):
                 continue
 
-            score = score_outfit(chosen, weather)
-            reason = build_reason(chosen, occasion, weather, score)
+            score = score_outfit(chosen, weather, rain=rain)
+            reason = build_reason(chosen, occasion, weather, score, rain=rain)
             candidates_for_core.append(
                 Outfit(
                     items=tuple(chosen),
@@ -671,8 +738,8 @@ def recommend_outfits(
                     chosen.append(accessory)
                 if not has_valid_color_counts(chosen):
                     continue
-                score = score_outfit(chosen, weather)
-                reason = build_reason(chosen, occasion, weather, score)
+                score = score_outfit(chosen, weather, rain=rain)
+                reason = build_reason(chosen, occasion, weather, score, rain=rain)
                 candidates_for_core.append(
                     Outfit(
                         items=tuple(chosen),
@@ -689,22 +756,58 @@ def recommend_outfits(
             best_per_core.append(candidates_for_core[0])
 
     if not best_per_core:
+        return (
+            [],
+            (
+                f"Matching top, bottom, and shoes exist for '{occasion}' in "
+                f"'{weather}' weather, but every combination repeats a color "
+                f"more than {MAX_SAME_COLOR} times."
+            ),
+        )
+
+    best_per_core.sort(key=_rank_key)
+    return best_per_core, None
+
+
+def recommend_outfits(
+    items: Sequence[Item],
+    occasion: str,
+    weather: str,
+    max_outfits: int = MAX_OUTFITS,
+    *,
+    rain: bool = False,
+    diverse: bool = False,
+) -> RecommendationResult:
+    """Recommend up to max_outfits distinct outfits for occasion and weather."""
+    requested_weather = weather
+    weather = resolve_weather(weather)
+    seasons = WEATHER_TO_SEASONS[weather]
+    target_warmth = WEATHER_TO_TARGET_WARMTH[weather]
+
+    candidates, message = _evaluate_candidates(
+        items,
+        occasion,
+        weather,
+        requested_weather=requested_weather,
+        rain=rain,
+    )
+    if not candidates:
         return RecommendationResult(
             occasion=occasion,
             weather=weather,
             seasons=seasons,
             target_warmth=target_warmth,
             outfits=(),
-            message=(
-                f"Matching top, bottom, and shoes exist for '{occasion}' in "
-                f"'{weather}' weather, but every combination repeats a color "
-                f"more than {MAX_SAME_COLOR} times."
-            ),
+            message=message,
             requested_weather=requested_weather,
+            rain=rain,
         )
 
-    best_per_core.sort(key=_rank_key)
-    selected = tuple(best_per_core[:max_outfits])
+    if diverse:
+        selected = _select_diverse_outfits(candidates, max_outfits)
+    else:
+        selected = tuple(candidates[:max_outfits])
+
     return RecommendationResult(
         occasion=occasion,
         weather=weather,
@@ -712,6 +815,7 @@ def recommend_outfits(
         target_warmth=target_warmth,
         outfits=selected,
         requested_weather=requested_weather,
+        rain=rain,
     )
 
 
@@ -726,6 +830,8 @@ def format_result_text(result: RecommendationResult) -> str:
         detail_parts.append(f"from season alias '{result.requested_weather}'")
     detail_parts.append(f"season: {seasons_text}")
     detail_parts.append(f"target warmth: {result.target_warmth}/5")
+    if result.rain:
+        detail_parts.append("rain: yes")
     details = "; ".join(detail_parts)
 
     lines = [
@@ -739,12 +845,17 @@ def format_result_text(result: RecommendationResult) -> str:
 
     for index, outfit in enumerate(result.outfits, start=1):
         score = outfit.score
+        breakdown_parts = [
+            f"warmth {score.warmth_points}/4",
+            f"color {score.color_points}/4",
+            f"completeness {score.completeness_points}/2",
+        ]
+        if result.rain:
+            breakdown_parts.append(f"rain {score.rain_points:+d}")
+        score_label = f"{score.total}/10" if not result.rain else f"{score.total}"
         lines.append("")
         lines.append(
-            f"Outfit {index} — score {score.total}/10 "
-            f"(warmth {score.warmth_points}/4, "
-            f"color {score.color_points}/4, "
-            f"completeness {score.completeness_points}/2)"
+            f"Outfit {index} — score {score_label} ({', '.join(breakdown_parts)})"
         )
         for item in outfit.items:
             lines.append(f"- {item.category}: {item.display_label()}")
@@ -761,6 +872,7 @@ def format_result_json(result: RecommendationResult) -> str:
         "occasion": result.occasion,
         "weather": result.weather,
         "requested_weather": result.requested_weather or result.weather,
+        "rain": result.rain,
         "seasons": list(result.seasons),
         "target_warmth": result.target_warmth,
         "message": result.message,
@@ -784,6 +896,7 @@ def format_result_json(result: RecommendationResult) -> str:
                     "warmth_points": outfit.score.warmth_points,
                     "color_points": outfit.score.color_points,
                     "completeness_points": outfit.score.completeness_points,
+                    "rain_points": outfit.score.rain_points,
                     "avg_warmth": outfit.score.avg_warmth,
                     "target_warmth": outfit.score.target_warmth,
                     "accent_colors": list(outfit.score.accent_colors),
@@ -827,6 +940,16 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Path to wardrobe CSV (default: {DEFAULT_DATA_PATH.name} in data/).",
     )
     parser.add_argument(
+        "--rain",
+        action="store_true",
+        help="Penalize rain-sensitive fabrics (suede, linen, silk) and boost technical shells.",
+    )
+    parser.add_argument(
+        "--diverse",
+        action="store_true",
+        help="Favor variety across the top 3 outfits instead of reusing the same pieces.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="Output results as JSON instead of plain text.",
@@ -863,7 +986,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 
-    result = recommend_outfits(items, occasion=occasion, weather=raw_weather)
+    result = recommend_outfits(
+        items,
+        occasion=occasion,
+        weather=raw_weather,
+        rain=args.rain,
+        diverse=args.diverse,
+    )
     if args.json:
         print(format_result_json(result))
     else:

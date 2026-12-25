@@ -304,6 +304,42 @@ class RecommendOutfitsTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertLessEqual(len(first.outfits), 3)
 
+    def test_rain_penalizes_suede_and_prefers_leather_in_office_cool(self) -> None:
+        result = capsule_mixer.recommend_outfits(
+            self.items, "office", "cool", rain=True
+        )
+        self.assertGreater(len(result.outfits), 0)
+        first_ids = {item.item_id for item in result.outfits[0].items}
+        self.assertIn("shoes_01", first_ids)
+        self.assertNotIn("shoes_03", first_ids)
+        self.assertGreater(result.outfits[0].score.rain_points, 0)
+
+    def test_rain_boosts_technical_shell_in_casual_mild(self) -> None:
+        result = capsule_mixer.recommend_outfits(
+            self.items, "casual", "mild", rain=True
+        )
+        self.assertGreater(len(result.outfits), 0)
+        first_ids = {item.item_id for item in result.outfits[0].items}
+        self.assertIn("outer_02", first_ids)
+        self.assertIn("rain-friendly", result.outfits[0].reason.lower())
+
+    def test_diverse_reduces_item_reuse_across_top_three(self) -> None:
+        plain = capsule_mixer.recommend_outfits(self.items, "casual", "mild")
+        diverse = capsule_mixer.recommend_outfits(
+            self.items, "casual", "mild", diverse=True
+        )
+        self.assertEqual(len(diverse.outfits), 3)
+        plain_unique = {item.item_id for o in plain.outfits for item in o.items}
+        diverse_unique = {item.item_id for o in diverse.outfits for item in o.items}
+        self.assertGreaterEqual(len(diverse_unique), len(plain_unique))
+        # Deterministic too
+        self.assertEqual(
+            diverse,
+            capsule_mixer.recommend_outfits(
+                self.items, "casual", "mild", diverse=True
+            ),
+        )
+
     def test_unknown_weather_raises_value_error(self) -> None:
         with self.assertRaises(ValueError):
             capsule_mixer.recommend_outfits(self.items, "office", "stormy")
