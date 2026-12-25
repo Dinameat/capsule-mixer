@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+from pathlib import Path
 import tempfile
 import unittest
-from collections import Counter
-from pathlib import Path
 
 import capsule_mixer
 
@@ -211,6 +214,92 @@ class RecommendOutfitsTests(unittest.TestCase):
         second = capsule_mixer.recommend_outfits(self.items, "office", "cool")
         self.assertEqual(first, second)
         self.assertLessEqual(len(first.outfits), 3)
+
+    def test_unknown_weather_raises_value_error(self) -> None:
+        with self.assertRaises(ValueError):
+            capsule_mixer.recommend_outfits(self.items, "office", "stormy")
+
+
+class CliTests(unittest.TestCase):
+    """Tests for CLI arguments, formatting, exit codes, and error messages."""
+
+    def _run_cli(self, *args: str) -> tuple[int, str, str]:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = capsule_mixer.main(list(args))
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_cli_office_cool_succeeds_with_three_outfits(self) -> None:
+        code, stdout, stderr = self._run_cli("--occasion", "office", "--weather", "cool")
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertIn("Outfit 1", stdout)
+        self.assertIn("Outfit 2", stdout)
+        self.assertIn("Outfit 3", stdout)
+        self.assertIn("Why:", stdout)
+
+    def test_cli_casual_summer_succeeds_using_season_alias(self) -> None:
+        code, stdout, stderr = self._run_cli(
+            "--occasion", "casual", "--weather", "summer"
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertIn("from season alias 'summer'", stdout)
+        self.assertIn("Outfit 1", stdout)
+
+    def test_cli_rejects_invalid_occasion(self) -> None:
+        code, stdout, stderr = self._run_cli(
+            "--occasion", "formal", "--weather", "summer"
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+        self.assertIn("invalid occasion 'formal'", stderr.lower())
+        self.assertIn("office", stderr)
+
+    def test_cli_rejects_invalid_weather(self) -> None:
+        code, stdout, stderr = self._run_cli(
+            "--occasion", "office", "--weather", "stormy"
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+        self.assertIn("invalid weather 'stormy'", stderr.lower())
+        self.assertIn("cool", stderr)
+
+    def test_cli_json_output_is_valid_and_complete(self) -> None:
+        code, stdout, stderr = self._run_cli(
+            "--occasion", "office", "--weather", "cool", "--json"
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        payload = json.loads(stdout)
+        self.assertEqual(payload["occasion"], "office")
+        self.assertEqual(payload["weather"], "cool")
+        self.assertEqual(len(payload["outfits"]), 3)
+        self.assertIn("score", payload["outfits"][0])
+
+    def test_cli_empty_wardrobe_returns_exit_code_1_with_message(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_temp_csv(tmp, DEFAULT_HEADER)
+            code, stdout, stderr = self._run_cli(
+                "--occasion", "office", "--weather", "cool", "--data", str(path)
+            )
+        self.assertEqual(code, 1)
+        self.assertEqual(stderr, "")
+        self.assertIn("no items", stdout.lower())
+
+    def test_cli_missing_data_file_returns_exit_code_2(self) -> None:
+        code, stdout, stderr = self._run_cli(
+            "--occasion",
+            "office",
+            "--weather",
+            "cool",
+            "--data",
+            "does_not_exist.csv",
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+        self.assertIn("not found", stderr.lower())
 
 
 if __name__ == "__main__":

@@ -6,12 +6,15 @@ for a chosen occasion and weather condition using the Python standard library.
 
 from __future__ import annotations
 
+import argparse
 from collections import Counter
 import csv
 from dataclasses import dataclass
 from itertools import product
+import json
 from pathlib import Path
-from typing import Sequence
+import sys
+from typing import Any, Sequence
 
 REQUIRED_COLUMNS: tuple[str, ...] = (
     "item_id",
@@ -668,3 +671,163 @@ def recommend_outfits(
         outfits=selected,
         requested_weather=requested_weather,
     )
+
+
+def format_result_text(result: RecommendationResult) -> str:
+    """Format recommendations as clean, readable CLI text."""
+    seasons_text = "/".join(result.seasons)
+    detail_parts: list[str] = []
+    if (
+        result.requested_weather is not None
+        and result.requested_weather != result.weather
+    ):
+        detail_parts.append(f"from season alias '{result.requested_weather}'")
+    detail_parts.append(f"season: {seasons_text}")
+    detail_parts.append(f"target warmth: {result.target_warmth}/5")
+    details = "; ".join(detail_parts)
+
+    lines = [
+        f"Occasion: {result.occasion} | Weather: {result.weather} ({details})"
+    ]
+
+    if not result.outfits:
+        lines.append("")
+        lines.append(result.message or "No valid outfit could be built.")
+        return "\n".join(lines)
+
+    for index, outfit in enumerate(result.outfits, start=1):
+        score = outfit.score
+        lines.append("")
+        lines.append(
+            f"Outfit {index} — score {score.total}/10 "
+            f"(warmth {score.warmth_points}/4, "
+            f"color {score.color_points}/4, "
+            f"completeness {score.completeness_points}/2)"
+        )
+        for item in outfit.items:
+            lines.append(f"- {item.category}: {item.display_label()}")
+        lines.append(f"Why: {outfit.reason}")
+        for note in outfit.notes:
+            lines.append(f"Note: {note}")
+
+    return "\n".join(lines)
+
+
+def format_result_json(result: RecommendationResult) -> str:
+    """Format recommendations as deterministic, indented JSON."""
+    payload: dict[str, Any] = {
+        "occasion": result.occasion,
+        "weather": result.weather,
+        "requested_weather": result.requested_weather or result.weather,
+        "seasons": list(result.seasons),
+        "target_warmth": result.target_warmth,
+        "message": result.message,
+        "outfits": [
+            {
+                "items": [
+                    {
+                        "item_id": item.item_id,
+                        "category": item.category,
+                        "color": item.color,
+                        "fabric": item.fabric,
+                        "seasons": list(item.seasons),
+                        "occasions": list(item.occasions),
+                        "warmth": item.warmth,
+                    }
+                    for item in outfit.items
+                ],
+                "score": {
+                    "total": outfit.score.total,
+                    "warmth_points": outfit.score.warmth_points,
+                    "color_points": outfit.score.color_points,
+                    "completeness_points": outfit.score.completeness_points,
+                    "avg_warmth": outfit.score.avg_warmth,
+                    "target_warmth": outfit.score.target_warmth,
+                    "accent_colors": list(outfit.score.accent_colors),
+                    "unique_color_count": outfit.score.unique_color_count,
+                },
+                "reason": outfit.reason,
+                "notes": list(outfit.notes),
+            }
+            for outfit in result.outfits
+        ],
+    }
+    return json.dumps(payload, indent=2)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Create the argument parser for the Capsule Mixer CLI."""
+    parser = argparse.ArgumentParser(
+        prog="capsule_mixer.py",
+        description=(
+            "Suggest up to three rule-based outfits from a synthetic wardrobe CSV. "
+            "Educational demo only — not professional styling advice."
+        ),
+    )
+    parser.add_argument(
+        "--occasion",
+        required=True,
+        help="Target occasion: office, casual, or smart-casual.",
+    )
+    parser.add_argument(
+        "--weather",
+        required=True,
+        help=(
+            "Target weather: hot, warm, mild, cool, or cold "
+            "(season aliases also accepted: spring, summer, autumn, winter)."
+        ),
+    )
+    parser.add_argument(
+        "--data",
+        type=Path,
+        default=DEFAULT_DATA_PATH,
+        help=f"Path to wardrobe CSV (default: {DEFAULT_DATA_PATH.name} in data/).",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output results as JSON instead of plain text.",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point. Returns 0 on success, non-zero on invalid input or no match."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    occasion = args.occasion.strip().lower()
+    raw_weather = args.weather.strip().lower()
+
+    if occasion not in ALLOWED_OCCASIONS:
+        allowed_occasions = ", ".join(sorted(ALLOWED_OCCASIONS))
+        print(
+            f"Error: invalid occasion {occasion!r}. "
+            f"Choose from: {allowed_occasions}.",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        resolve_weather(raw_weather)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        items = load_wardrobe(args.data)
+    except (FileNotFoundError, WardrobeValidationError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    result = recommend_outfits(items, occasion=occasion, weather=raw_weather)
+    if args.json:
+        print(format_result_json(result))
+    else:
+        print(format_result_text(result))
+
+    return 0 if result.outfits else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
