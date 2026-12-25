@@ -426,6 +426,35 @@ class RecommendationResult:
     rain: bool = False
 
 
+@dataclass(frozen=True)
+class DayRequest:
+    """A single day's requirements for the multi-day capsule packer."""
+
+    day_number: int
+    occasion: str
+    weather: str
+    rain: bool = False
+
+
+@dataclass(frozen=True)
+class PackedDay:
+    """Assigned outfit for one day inside a multi-day capsule plan."""
+
+    request: DayRequest
+    resolved_weather: str
+    seasons: tuple[str, ...]
+    outfit: Outfit
+
+
+@dataclass(frozen=True)
+class CapsulePlan:
+    """Minimal-item capsule wardrobe plan covering multiple requested days."""
+
+    days: tuple[PackedDay, ...]
+    packed_items: tuple[Item, ...]
+    message: str | None = None
+
+
 def resolve_weather(raw_weather: str) -> str:
     """Normalize a weather keyword or documented season alias."""
     if raw_weather in WEATHER_TO_SEASONS:
@@ -819,6 +848,288 @@ def recommend_outfits(
     )
 
 
+def parse_plan_spec(plan_spec: str, *, default_rain: bool = False) -> list[DayRequest]:
+    """Parse a comma-separated capsule plan string like 'office:cool,casual:mild:rain'."""
+    entries = [entry.strip() for entry in plan_spec.split(",") if entry.strip()]
+    if not entries:
+        raise ValueError(
+            "Plan is empty. Use comma-separated entries like 'office:cool,casual:mild:rain'."
+        )
+
+    days: list[DayRequest] = []
+    allowed_occasions = ", ".join(sorted(ALLOWED_OCCASIONS))
+    for day_number, entry in enumerate(entries, start=1):
+        parts = [part.strip().lower() for part in entry.split(":")]
+        if len(parts) not in (2, 3):
+            raise ValueError(
+                f"Day {day_number} ({entry!r}): use 'occasion:weather' "
+                "or 'occasion:weather:rain'."
+            )
+
+        occasion, raw_weather = parts[0], parts[1]
+        if occasion not in ALLOWED_OCCASIONS:
+            raise ValueError(
+                f"Day {day_number}: invalid occasion {occasion!r}. "
+                f"Choose from: {allowed_occasions}."
+            )
+        resolve_weather(raw_weather)
+
+        rain = default_rain
+        if len(parts) == 3:
+            flag = parts[2]
+            if flag == "rain":
+                rain = True
+            elif flag == "dry":
+                rain = False
+            else:
+                raise ValueError(
+                    f"Day {day_number}: invalid rain flag {flag!r}. Use 'rain' or 'dry'."
+                )
+
+        days.append(
+            DayRequest(
+                day_number=day_number,
+                occasion=occasion,
+                weather=raw_weather,
+                rain=rain,
+            )
+        )
+    return days
+
+
+def prompt_for_days(day_count: int) -> list[DayRequest]:
+    """Interactively prompt for each day's occasion, weather, and rain flag."""
+    if not 1 <= day_count <= 14:
+        raise ValueError("Please choose between 1 and 14 days for interactive packing.")
+
+    occasions_text = ", ".join(sorted(ALLOWED_OCCASIONS))
+    weather_text = ", ".join(WEATHER_TO_SEASONS)
+    days: list[DayRequest] = []
+
+    for day_number in range(1, day_count + 1):
+        print(f"\nDay {day_number} of {day_count}")
+        while True:
+            occasion = input(f"  Occasion ({occasions_text}): ").strip().lower()
+            if occasion in ALLOWED_OCCASIONS:
+                break
+            print(f"  Please choose from: {occasions_text}.")
+
+        while True:
+            raw_weather = input(
+                f"  Weather ({weather_text}; season aliases allowed): "
+            ).strip().lower()
+            try:
+                resolve_weather(raw_weather)
+                break
+            except ValueError as exc:
+                print(f"  {exc}")
+
+        while True:
+            rain_answer = input("  Expect rain? (y/n) [n]: ").strip().lower()
+            if rain_answer in ("", "n", "no"):
+                rain = False
+                break
+            if rain_answer in ("y", "yes"):
+                rain = True
+                break
+            print("  Please answer 'y' or 'n'.")
+
+        days.append(
+            DayRequest(
+                day_number=day_number,
+                occasion=occasion,
+                weather=raw_weather,
+                rain=rain,
+            )
+        )
+
+    return days
+
+
+def pack_capsule(
+    items: Sequence[Item],
+    days: Sequence[DayRequest],
+) -> CapsulePlan:
+    """Select a minimal set of wardrobe items that covers all requested days.
+
+    Uses a deterministic greedy pass: most constrained days are assigned first,
+    preferring candidates that reuse already-packed items while breaking ties by
+    outfit score and item IDs.
+    """
+    if not days:
+        return CapsulePlan(
+            days=(),
+            packed_items=(),
+            message="No days provided for capsule packing.",
+        )
+
+    evaluated: list[tuple[DayRequest, str, tuple[str, ...], list[Outfit]]] = []
+    for day in days:
+        resolved_weather = resolve_weather(day.weather)
+        seasons = WEATHER_TO_SEASONS[resolved_weather]
+        candidates, message = _evaluate_candidates(
+            items,
+            day.occasion,
+            resolved_weather,
+            requested_weather=day.weather,
+            rain=day.rain,
+        )
+        if not candidates:
+            return CapsulePlan(
+                days=(),
+                packed_items=(),
+                message=f"Day {day.day_number} ({day.occasion}/{day.weather}): {message}",
+            )
+        evaluated.append((day, resolved_weather, seasons, candidates))
+
+    # Anchor on days with the fewest valid options first for smaller capsules.
+    evaluated.sort(key=lambda entry: (len(entry[3]), entry[0].day_number))
+
+    packed_ids: set[str] = set()
+    packed_map: dict[str, Item] = {}
+    chosen_days: list[PackedDay] = []
+
+    for day, resolved_weather, seasons, candidates in evaluated:
+        def pack_key(outfit: Outfit) -> tuple[int, int, int, int, int, tuple[str, ...]]:
+            new_items = sum(
+                1 for item in outfit.items if item.item_id not in packed_ids
+            )
+            return (new_items, *_rank_key(outfit))
+
+        best_outfit = min(candidates, key=pack_key)
+        for item in best_outfit.items:
+            packed_ids.add(item.item_id)
+            packed_map[item.item_id] = item
+        chosen_days.append(
+            PackedDay(
+                request=day,
+                resolved_weather=resolved_weather,
+                seasons=seasons,
+                outfit=best_outfit,
+            )
+        )
+
+    chosen_days.sort(key=lambda packed: packed.request.day_number)
+    category_order = {
+        "top": 0,
+        "bottom": 1,
+        "outerwear": 2,
+        "shoes": 3,
+        "accessory": 4,
+    }
+    packed_items = tuple(
+        sorted(
+            packed_map.values(),
+            key=lambda item: (category_order.get(item.category, 99), item.item_id),
+        )
+    )
+    return CapsulePlan(days=tuple(chosen_days), packed_items=packed_items)
+
+
+def _outfit_to_dict(outfit: Outfit) -> dict[str, Any]:
+    """Serialize an Outfit dataclass into a JSON-ready dictionary."""
+    return {
+        "items": [
+            {
+                "item_id": item.item_id,
+                "name": item.name,
+                "category": item.category,
+                "color": item.color,
+                "fabric": item.fabric,
+                "seasons": list(item.seasons),
+                "occasions": list(item.occasions),
+                "warmth": item.warmth,
+            }
+            for item in outfit.items
+        ],
+        "score": {
+            "total": outfit.score.total,
+            "warmth_points": outfit.score.warmth_points,
+            "color_points": outfit.score.color_points,
+            "completeness_points": outfit.score.completeness_points,
+            "rain_points": outfit.score.rain_points,
+            "avg_warmth": outfit.score.avg_warmth,
+            "target_warmth": outfit.score.target_warmth,
+            "accent_colors": list(outfit.score.accent_colors),
+            "unique_color_count": outfit.score.unique_color_count,
+        },
+        "reason": outfit.reason,
+        "notes": list(outfit.notes),
+    }
+
+
+def format_capsule_text(plan: CapsulePlan) -> str:
+    """Format a multi-day capsule plan as clean, readable CLI text."""
+    if not plan.days:
+        return plan.message or "No capsule plan could be built."
+
+    usage_days: dict[str, list[int]] = {item.item_id: [] for item in plan.packed_items}
+    for packed_day in plan.days:
+        for item in packed_day.outfit.items:
+            usage_days[item.item_id].append(packed_day.request.day_number)
+
+    lines = [
+        f"Capsule plan for {len(plan.days)} day(s) — {len(plan.packed_items)} total item(s) packed",
+        "",
+        "Packing list:",
+    ]
+    for item in plan.packed_items:
+        days_text = ", ".join(str(day_num) for day_num in usage_days[item.item_id])
+        lines.append(f"- {item.category}: {item.display_label()} [day(s): {days_text}]")
+
+    for packed_day in plan.days:
+        req = packed_day.request
+        score = packed_day.outfit.score
+        weather_text = packed_day.resolved_weather
+        if req.weather != packed_day.resolved_weather:
+            weather_text = f"{packed_day.resolved_weather} (alias '{req.weather}')"
+        rain_suffix = "; rain: yes" if req.rain else ""
+        score_label = f"{score.total}/10" if not req.rain else f"{score.total}"
+        lines.append("")
+        lines.append(
+            f"Day {req.day_number} — {req.occasion} | {weather_text}{rain_suffix} — score {score_label}"
+        )
+        for item in packed_day.outfit.items:
+            lines.append(f"- {item.category}: {item.display_label()}")
+        lines.append(f"Why: {packed_day.outfit.reason}")
+        for note in packed_day.outfit.notes:
+            lines.append(f"Note: {note}")
+
+    return "\n".join(lines)
+
+
+def format_capsule_json(plan: CapsulePlan) -> str:
+    """Format a multi-day capsule plan as deterministic, indented JSON."""
+    payload: dict[str, Any] = {
+        "total_items": len(plan.packed_items),
+        "message": plan.message,
+        "packed_items": [
+            {
+                "item_id": item.item_id,
+                "name": item.name,
+                "category": item.category,
+                "color": item.color,
+                "fabric": item.fabric,
+                "warmth": item.warmth,
+            }
+            for item in plan.packed_items
+        ],
+        "days": [
+            {
+                "day_number": packed_day.request.day_number,
+                "occasion": packed_day.request.occasion,
+                "weather": packed_day.resolved_weather,
+                "requested_weather": packed_day.request.weather,
+                "rain": packed_day.request.rain,
+                "seasons": list(packed_day.seasons),
+                "outfit": _outfit_to_dict(packed_day.outfit),
+            }
+            for packed_day in plan.days
+        ],
+    }
+    return json.dumps(payload, indent=2)
+
+
 def format_result_text(result: RecommendationResult) -> str:
     """Format recommendations as clean, readable CLI text."""
     seasons_text = "/".join(result.seasons)
@@ -876,37 +1187,7 @@ def format_result_json(result: RecommendationResult) -> str:
         "seasons": list(result.seasons),
         "target_warmth": result.target_warmth,
         "message": result.message,
-        "outfits": [
-            {
-                "items": [
-                    {
-                        "item_id": item.item_id,
-                        "name": item.name,
-                        "category": item.category,
-                        "color": item.color,
-                        "fabric": item.fabric,
-                        "seasons": list(item.seasons),
-                        "occasions": list(item.occasions),
-                        "warmth": item.warmth,
-                    }
-                    for item in outfit.items
-                ],
-                "score": {
-                    "total": outfit.score.total,
-                    "warmth_points": outfit.score.warmth_points,
-                    "color_points": outfit.score.color_points,
-                    "completeness_points": outfit.score.completeness_points,
-                    "rain_points": outfit.score.rain_points,
-                    "avg_warmth": outfit.score.avg_warmth,
-                    "target_warmth": outfit.score.target_warmth,
-                    "accent_colors": list(outfit.score.accent_colors),
-                    "unique_color_count": outfit.score.unique_color_count,
-                },
-                "reason": outfit.reason,
-                "notes": list(outfit.notes),
-            }
-            for outfit in result.outfits
-        ],
+        "outfits": [_outfit_to_dict(outfit) for outfit in result.outfits],
     }
     return json.dumps(payload, indent=2)
 
@@ -916,22 +1197,33 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="capsule_mixer.py",
         description=(
-            "Suggest up to three rule-based outfits from a synthetic wardrobe CSV. "
+            "Suggest up to three rule-based outfits from a synthetic wardrobe CSV, "
+            "or pack a minimal multi-day capsule. "
             "Educational demo only — not professional styling advice."
         ),
     )
     parser.add_argument(
         "--occasion",
-        required=True,
         help="Target occasion: office, casual, or smart-casual.",
     )
     parser.add_argument(
         "--weather",
-        required=True,
         help=(
             "Target weather: hot, warm, mild, cool, or cold "
             "(season aliases also accepted: spring, summer, autumn, winter)."
         ),
+    )
+    parser.add_argument(
+        "--plan",
+        help=(
+            "Non-interactive multi-day capsule plan, e.g. "
+            "'office:cool,casual:mild:rain,smart-casual:cool'."
+        ),
+    )
+    parser.add_argument(
+        "--pack-days",
+        type=int,
+        help="Interactively prompt for N days (1-14) and pack a minimal capsule.",
     )
     parser.add_argument(
         "--data",
@@ -961,6 +1253,43 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point. Returns 0 on success, non-zero on invalid input or no match."""
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.plan is not None and args.pack_days is not None:
+        print(
+            "Error: use either --plan or --pack-days, not both.",
+            file=sys.stderr,
+        )
+        return 2
+
+    if args.plan is not None or args.pack_days is not None:
+        try:
+            items = load_wardrobe(args.data)
+        except (FileNotFoundError, WardrobeValidationError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+
+        try:
+            if args.plan is not None:
+                days = parse_plan_spec(args.plan, default_rain=args.rain)
+            else:
+                days = prompt_for_days(args.pack_days)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+
+        plan = pack_capsule(items, days)
+        if args.json:
+            print(format_capsule_json(plan))
+        else:
+            print(format_capsule_text(plan))
+        return 0 if plan.days else 1
+
+    if not args.occasion or not args.weather:
+        print(
+            "Error: provide --occasion and --weather (or use --plan / --pack-days).",
+            file=sys.stderr,
+        )
+        return 2
 
     occasion = args.occasion.strip().lower()
     raw_weather = args.weather.strip().lower()

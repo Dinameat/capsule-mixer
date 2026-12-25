@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import capsule_mixer
 
@@ -533,6 +534,109 @@ class CliTests(unittest.TestCase):
         self.assertIn("Row 3", stderr)
         self.assertIn("category", stderr)
         self.assertIn("empty cell", stderr.lower())
+
+
+class CapsulePackerTests(unittest.TestCase):
+    """Tests for multi-day capsule packing (CLI, JSON, and interactive prompt)."""
+
+    def setUp(self) -> None:
+        self.items = capsule_mixer.load_wardrobe(capsule_mixer.DEFAULT_DATA_PATH)
+
+    def _run_cli(self, *args: str) -> tuple[int, str, str]:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = capsule_mixer.main(list(args))
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_parse_plan_spec_valid_with_rain_and_dry(self) -> None:
+        days = capsule_mixer.parse_plan_spec(
+            "office:cool, casual:mild:rain, smart-casual:cool:dry",
+            default_rain=False,
+        )
+        self.assertEqual(len(days), 3)
+        self.assertEqual(
+            (days[0].occasion, days[0].weather, days[0].rain),
+            ("office", "cool", False),
+        )
+        self.assertEqual(
+            (days[1].occasion, days[1].weather, days[1].rain),
+            ("casual", "mild", True),
+        )
+        self.assertEqual(
+            (days[2].occasion, days[2].weather, days[2].rain),
+            ("smart-casual", "cool", False),
+        )
+
+    def test_parse_plan_spec_rejects_bad_entries(self) -> None:
+        for bad_spec in ["", "office", "formal:cool", "office:stormy", "office:cool:snow"]:
+            with self.subTest(spec=bad_spec):
+                with self.assertRaises(ValueError):
+                    capsule_mixer.parse_plan_spec(bad_spec)
+
+    def test_pack_capsule_reuses_items_deterministically(self) -> None:
+        days = capsule_mixer.parse_plan_spec(
+            "office:cool,smart-casual:cool,casual:mild:rain"
+        )
+        plan_a = capsule_mixer.pack_capsule(self.items, days)
+        plan_b = capsule_mixer.pack_capsule(self.items, days)
+        self.assertEqual(plan_a, plan_b)
+        self.assertEqual(len(plan_a.days), 3)
+        self.assertLessEqual(len(plan_a.packed_items), 8)
+        self.assertEqual([d.request.day_number for d in plan_a.days], [1, 2, 3])
+
+    def test_pack_capsule_reports_impossible_day(self) -> None:
+        no_shoes = [item for item in self.items if item.category != "shoes"]
+        days = capsule_mixer.parse_plan_spec("office:cool")
+        plan = capsule_mixer.pack_capsule(no_shoes, days)
+        self.assertEqual(plan.days, ())
+        self.assertIn("day 1", (plan.message or "").lower())
+        self.assertIn("shoes", (plan.message or "").lower())
+
+    def test_cli_plan_text_and_json_work(self) -> None:
+        code, stdout, stderr = self._run_cli(
+            "--plan", "office:cool,smart-casual:cool,casual:mild:rain"
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertIn("Packing list:", stdout)
+        self.assertIn("Day 1", stdout)
+        self.assertIn("Day 3", stdout)
+
+        jcode, jout, jerr = self._run_cli(
+            "--plan", "office:cool,casual:mild:rain", "--json"
+        )
+        self.assertEqual(jcode, 0)
+        self.assertEqual(jerr, "")
+        payload = json.loads(jout)
+        self.assertEqual(len(payload["days"]), 2)
+        self.assertEqual(payload["total_items"], len(payload["packed_items"]))
+
+    def test_cli_rejects_conflicting_or_missing_mode_flags(self) -> None:
+        code_both, _, err_both = self._run_cli(
+            "--plan", "office:cool", "--pack-days", "2"
+        )
+        self.assertEqual(code_both, 2)
+        self.assertIn("not both", err_both.lower())
+
+        code_none, _, err_none = self._run_cli()
+        self.assertEqual(code_none, 2)
+        self.assertIn("--occasion", err_none)
+
+    def test_prompt_for_days_reads_interactive_answers(self) -> None:
+        answers = iter(["office", "cool", "n", "casual", "mild", "y"])
+        with redirect_stdout(io.StringIO()):
+            with mock.patch("builtins.input", side_effect=lambda _prompt: next(answers)):
+                days = capsule_mixer.prompt_for_days(2)
+        self.assertEqual(len(days), 2)
+        self.assertEqual(
+            (days[0].occasion, days[0].weather, days[0].rain),
+            ("office", "cool", False),
+        )
+        self.assertEqual(
+            (days[1].occasion, days[1].weather, days[1].rain),
+            ("casual", "mild", True),
+        )
 
 
 if __name__ == "__main__":
