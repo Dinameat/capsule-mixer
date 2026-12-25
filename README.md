@@ -12,6 +12,7 @@ FitRisk explored fit and sizing data. Capsule Mixer takes the next step: turning
 
 - Python `3.11+` recommended (standard library only; no `pip` installs needed).
 - Also compatible with Python `3.9+` via `from __future__ import annotations`.
+- On macOS use `python3` (as in the commands below); there is often no `python` command.
 
 ## How to run
 
@@ -98,6 +99,15 @@ $ python3 capsule_mixer.py --occasion formal --weather summer
 Error: invalid occasion 'formal'. Choose from: casual, office, smart-casual.
 ```
 
+When the inputs are valid but the wardrobe cannot fill a request, the CLI explains the gap instead of inventing an item, for example:
+
+```text
+$ python3 capsule_mixer.py --occasion smart-casual --weather hot
+Occasion: smart-casual | Weather: hot (season: summer; target warmth: 1/5)
+
+Missing required category for 'smart-casual' in 'hot' weather (season: summer): bottom.
+```
+
 ## Weather mapping
 
 Defined directly in `capsule_mixer.py` so it is easy to read and edit:
@@ -139,13 +149,14 @@ These thresholds are simple baseline assumptions for learning and comparison, no
 
 The loader validates:
 
-- Exact header columns and order: `item_id,category,color,fabric,season,occasion,warmth`.
+- Exactly these header columns, in any order (columns are read by name): `item_id,category,color,fabric,season,occasion,warmth`.
 - Non-empty, unique, lowercase `item_id` with no spaces.
 - Allowed lowercase `category` (`top`, `bottom`, `outerwear`, `shoes`, `accessory`).
 - Single lowercase `color` name (no commas or `#` codes) and lowercase `fabric`.
 - `season` and `occasion` are `all` or comma-separated allowed lowercase values with no spaces or duplicates.
 - Integer `warmth` from `1` to `5`.
-- No empty cells or extra/missing values. All errors are collected with CSV row numbers and reported together.
+- No empty cells or extra/missing values. All errors (across rows, and across fields within a row) are collected with CSV row numbers and reported together.
+- UTF-8 files are read as-is; a UTF-8 BOM is tolerated, and non-UTF-8 files are reported as a validation error.
 
 Do not put real purchase history, body measurements, photos, or personal wardrobe details in the public repository.
 
@@ -154,6 +165,7 @@ Do not put real purchase history, body measurements, photos, or personal wardrob
 ```text
 capsule-mixer/
 ├── README.md
+├── .gitignore
 ├── capsule_mixer.py
 ├── data/
 │   ├── data_dictionary.md
@@ -168,7 +180,7 @@ capsule-mixer/
 python3 -m unittest discover -s tests -v
 ```
 
-The suite covers valid loading, every CSV validation error (including multi-row error collection), empty wardrobe, missing occasion, missing category, color-repeat cap, season/occasion filtering, outerwear fallback notes, determinism, JSON output, and CLI error handling.
+The suite covers valid loading, every CSV validation error (including multi-row and multi-field error collection, BOM and column-order handling), empty wardrobe, missing occasion, missing category, the full occasion × weather request matrix, weather mapping and target warmth, color-repeat cap, season/occasion filtering, outerwear auto-add and fallback notes, determinism, JSON output, and CLI error handling.
 
 ## Limitations
 

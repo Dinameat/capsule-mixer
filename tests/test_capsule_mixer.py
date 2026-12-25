@@ -136,6 +136,71 @@ class LoadWardrobeTests(unittest.TestCase):
         self.assertIn("Row 3", message)
         self.assertGreaterEqual(len(ctx.exception.errors), 3)
 
+    def test_row_with_empty_cell_still_reports_other_errors(self) -> None:
+        content = DEFAULT_HEADER + "top_01,shirt,,cotton,monsoon,wedding,two\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_temp_csv(tmp, content)
+            with self.assertRaises(capsule_mixer.WardrobeValidationError) as ctx:
+                capsule_mixer.load_wardrobe(path)
+        errors = ctx.exception.errors
+        self.assertTrue(any("empty cell" in error for error in errors))
+        self.assertTrue(any("category" in error for error in errors))
+        self.assertTrue(any("season" in error for error in errors))
+        self.assertTrue(any("occasion" in error for error in errors))
+        self.assertTrue(any("warmth" in error for error in errors))
+        self.assertTrue(all(error.startswith("Row 2:") for error in errors))
+
+    def test_warmth_with_spaces_or_non_ascii_digits_is_rejected(self) -> None:
+        for value in [" 2", "2 ", "²"]:
+            with self.subTest(warmth=value):
+                content = (
+                    DEFAULT_HEADER
+                    + f"top_01,top,white,cotton,all,office,{value}\n"
+                )
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = _write_temp_csv(tmp, content)
+                    with self.assertRaises(capsule_mixer.WardrobeValidationError) as ctx:
+                        capsule_mixer.load_wardrobe(path)
+                self.assertIn("warmth", str(ctx.exception))
+
+    def test_header_columns_may_be_in_any_order(self) -> None:
+        content = (
+            "category,item_id,color,fabric,season,occasion,warmth\n"
+            "top,top_01,white,cotton,all,office,2\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_temp_csv(tmp, content)
+            items = capsule_mixer.load_wardrobe(path)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].item_id, "top_01")
+        self.assertEqual(items[0].category, "top")
+        self.assertEqual(items[0].warmth, 2)
+
+    def test_extra_or_duplicate_header_columns_are_rejected(self) -> None:
+        bad_headers = [
+            DEFAULT_HEADER.rstrip("\n") + ",notes\n",
+            "item_id,item_id,category,color,fabric,season,occasion,warmth\n",
+        ]
+        for header in bad_headers:
+            with self.subTest(header=header.strip()):
+                content = header + "top_01,top_01,top,white,cotton,all,office,2\n"
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = _write_temp_csv(tmp, content)
+                    with self.assertRaises(capsule_mixer.WardrobeValidationError) as ctx:
+                        capsule_mixer.load_wardrobe(path)
+                message = str(ctx.exception)
+                self.assertTrue(
+                    "unexpected" in message or "duplicate" in message, message
+                )
+
+    def test_utf8_bom_is_accepted(self) -> None:
+        content = "\ufeff" + DEFAULT_HEADER + VALID_ROW
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_temp_csv(tmp, content)
+            items = capsule_mixer.load_wardrobe(path)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].item_id, "top_01")
+
 
 class RecommendOutfitsTests(unittest.TestCase):
     """Tests for outfit matching, scoring, diagnostics, and determinism."""
@@ -219,6 +284,96 @@ class RecommendOutfitsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             capsule_mixer.recommend_outfits(self.items, "office", "stormy")
 
+    def test_weather_mapping_matches_the_specification(self) -> None:
+        self.assertEqual(capsule_mixer.WEATHER_TO_SEASONS["hot"], ("summer",))
+        self.assertEqual(capsule_mixer.WEATHER_TO_SEASONS["warm"], ("spring", "summer"))
+        self.assertEqual(capsule_mixer.WEATHER_TO_SEASONS["mild"], ("spring", "autumn"))
+        self.assertEqual(capsule_mixer.WEATHER_TO_SEASONS["cool"], ("autumn",))
+        self.assertEqual(capsule_mixer.WEATHER_TO_SEASONS["cold"], ("winter",))
+        self.assertEqual(
+            capsule_mixer.WEATHER_TO_TARGET_WARMTH,
+            {"hot": 1, "warm": 2, "mild": 3, "cool": 4, "cold": 5},
+        )
+
+    def test_every_valid_request_returns_consistent_outfits_or_an_explained_gap(self) -> None:
+        # The synthetic wardrobe has no smart-casual bottom for spring/summer,
+        # so these two requests must return an explicit missing-category message.
+        expected_gaps = {("smart-casual", "hot"), ("smart-casual", "warm")}
+        for occasion in sorted(capsule_mixer.ALLOWED_OCCASIONS):
+            for weather in capsule_mixer.WEATHER_TO_SEASONS:
+                with self.subTest(occasion=occasion, weather=weather):
+                    result = capsule_mixer.recommend_outfits(self.items, occasion, weather)
+                    self.assertEqual(result, capsule_mixer.recommend_outfits(self.items, occasion, weather))
+                    self.assertEqual(result.seasons, capsule_mixer.WEATHER_TO_SEASONS[weather])
+                    self.assertEqual(result.target_warmth, capsule_mixer.WEATHER_TO_TARGET_WARMTH[weather])
+
+                    if (occasion, weather) in expected_gaps:
+                        self.assertEqual(result.outfits, ())
+                        self.assertIn("bottom", (result.message or "").lower())
+                        continue
+
+                    self.assertGreaterEqual(len(result.outfits), 1)
+                    self.assertLessEqual(len(result.outfits), 3)
+
+                    cores = set()
+                    for outfit in result.outfits:
+                        categories = [item.category for item in outfit.items]
+                        self.assertEqual(categories.count("top"), 1)
+                        self.assertEqual(categories.count("bottom"), 1)
+                        self.assertEqual(categories.count("shoes"), 1)
+                        self.assertLessEqual(categories.count("outerwear"), 1)
+                        self.assertLessEqual(categories.count("accessory"), 1)
+                        color_counts = Counter(item.color for item in outfit.items)
+                        self.assertLessEqual(max(color_counts.values()), 2)
+                        for item in outfit.items:
+                            self.assertTrue(item.matches_occasion(occasion))
+                            self.assertTrue(item.matches_season(result.seasons))
+                        core = tuple(
+                            item.item_id
+                            for item in outfit.items
+                            if item.category in {"top", "bottom", "shoes"}
+                        )
+                        cores.add(core)
+                    self.assertEqual(len(cores), len(result.outfits))
+
+    def test_cold_weather_adds_outerwear_when_available(self) -> None:
+        result = capsule_mixer.recommend_outfits(self.items, "office", "cold")
+        self.assertEqual(result.seasons, ("winter",))
+        self.assertEqual(result.target_warmth, 5)
+        self.assertEqual(len(result.outfits), 3)
+        for outfit in result.outfits:
+            categories = {item.category for item in outfit.items}
+            self.assertIn("outerwear", categories)
+            for item in outfit.items:
+                self.assertTrue(item.matches_season(("winter",)))
+
+    def test_cold_without_matching_outerwear_explains_lighter_outfit(self) -> None:
+        result = capsule_mixer.recommend_outfits(self.items, "smart-casual", "cold")
+        self.assertGreaterEqual(len(result.outfits), 1)
+        for outfit in result.outfits:
+            self.assertNotIn("outerwear", {item.category for item in outfit.items})
+            self.assertTrue(
+                any("lighter than ideal" in note.lower() for note in outfit.notes)
+            )
+
+    def test_warm_and_mild_accept_either_mapped_season(self) -> None:
+        warm = capsule_mixer.recommend_outfits(self.items, "office", "warm")
+        self.assertEqual(warm.seasons, ("spring", "summer"))
+        self.assertEqual(warm.target_warmth, 2)
+        for outfit in warm.outfits:
+            for item in outfit.items:
+                self.assertTrue(
+                    item.matches_season(("spring", "summer")),
+                    f"{item.item_id} does not match spring or summer",
+                )
+
+        mild = capsule_mixer.recommend_outfits(self.items, "casual", "mild")
+        self.assertEqual(mild.seasons, ("spring", "autumn"))
+        self.assertEqual(mild.target_warmth, 3)
+        for outfit in mild.outfits:
+            for item in outfit.items:
+                self.assertTrue(item.matches_season(("spring", "autumn")))
+
 
 class CliTests(unittest.TestCase):
     """Tests for CLI arguments, formatting, exit codes, and error messages."""
@@ -300,6 +455,24 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(stdout, "")
         self.assertIn("not found", stderr.lower())
+
+    def test_cli_reports_csv_validation_errors_with_row_numbers(self) -> None:
+        content = (
+            DEFAULT_HEADER
+            + "top_01,shirt,white,cotton,all,office,9\n"
+            + "top_02,top,,cotton,monsoon,office,2\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_temp_csv(tmp, content)
+            code, stdout, stderr = self._run_cli(
+                "--occasion", "office", "--weather", "cool", "--data", str(path)
+            )
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+        self.assertIn("Row 2", stderr)
+        self.assertIn("Row 3", stderr)
+        self.assertIn("category", stderr)
+        self.assertIn("empty cell", stderr.lower())
 
 
 if __name__ == "__main__":

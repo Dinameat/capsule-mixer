@@ -10,6 +10,7 @@ import argparse
 from collections import Counter
 import csv
 from dataclasses import dataclass
+import io
 from itertools import product
 import json
 from pathlib import Path
@@ -160,7 +161,11 @@ def _parse_tag_list(
 
 def _parse_warmth(raw_value: str, row_number: int) -> tuple[int | None, str | None]:
     """Validate that warmth is an integer from 1 to 5 without surrounding spaces."""
-    if raw_value.strip() != raw_value or not raw_value.isdigit():
+    if (
+        raw_value.strip() != raw_value
+        or not raw_value.isascii()
+        or not raw_value.isdigit()
+    ):
         return (
             None,
             f"Row {row_number}: 'warmth' must be an integer from 1 to 5 (got {raw_value!r}).",
@@ -177,26 +182,25 @@ def _parse_warmth(raw_value: str, row_number: int) -> tuple[int | None, str | No
 
 
 def _validate_header(fieldnames: Sequence[str] | None) -> list[str]:
-    """Validate that the CSV header matches REQUIRED_COLUMNS exactly."""
+    """Validate that the CSV header contains exactly the required columns.
+
+    Column order is not enforced; columns are read by name.
+    """
     if fieldnames is None:
         return ["Header row is missing; file is empty."]
 
-    actual = tuple(fieldnames)
-    if actual == REQUIRED_COLUMNS:
-        return []
-
+    actual = list(fieldnames)
     errors: list[str] = []
     missing = [col for col in REQUIRED_COLUMNS if col not in actual]
     extra = [col for col in actual if col not in REQUIRED_COLUMNS]
+    duplicates = sorted({col for col in actual if actual.count(col) > 1})
 
     if missing:
         errors.append(f"Header missing required column(s): {', '.join(missing)}.")
     if extra:
         errors.append(f"Header has unexpected column(s): {', '.join(extra)}.")
-    if not missing and not extra:
-        errors.append(
-            f"Header columns are in the wrong order. Expected: {', '.join(REQUIRED_COLUMNS)}."
-        )
+    if duplicates:
+        errors.append(f"Header has duplicate column(s): {', '.join(duplicates)}.")
     return errors
 
 
@@ -215,7 +219,14 @@ def load_wardrobe(csv_path: Path | str) -> list[Item]:
     errors: list[str] = []
     seen_ids: dict[str, int] = {}
 
-    with path.open("r", encoding="utf-8", newline="") as handle:
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise WardrobeValidationError(
+            [f"File is not valid UTF-8 text: {path} ({exc.reason})."]
+        ) from exc
+
+    with io.StringIO(text, newline="") as handle:
         reader = csv.DictReader(handle, restkey="__extra__", restval=None)
         header_errors = _validate_header(reader.fieldnames)
         if header_errors:
@@ -236,41 +247,47 @@ def load_wardrobe(csv_path: Path | str) -> list[Item]:
                 row_errors.append(
                     f"Row {row_number}: missing value(s) for column(s): {', '.join(missing_fields)}."
                 )
-                errors.extend(row_errors)
-                continue
 
             empty_fields = [
-                col for col in REQUIRED_COLUMNS if raw_row[col].strip() == ""
+                col
+                for col in REQUIRED_COLUMNS
+                if raw_row.get(col) is not None and raw_row[col].strip() == ""
             ]
             if empty_fields:
                 row_errors.append(
                     f"Row {row_number}: empty cell(s) in column(s): {', '.join(empty_fields)}."
                 )
-                errors.extend(row_errors)
-                continue
 
-            item_id = raw_row["item_id"]
-            if item_id != item_id.lower() or any(char.isspace() for char in item_id):
-                row_errors.append(
-                    f"Row {row_number}: 'item_id' must be lowercase with no spaces (got {item_id!r})."
-                )
-            elif item_id in seen_ids:
-                first_row = seen_ids[item_id]
-                row_errors.append(
-                    f"Row {row_number}: duplicate 'item_id' {item_id!r} (first seen on row {first_row})."
-                )
-            else:
-                seen_ids[item_id] = row_number
+            def has_value(column: str) -> bool:
+                """True when the cell exists and is not empty, so it can be validated."""
+                value = raw_row.get(column)
+                return value is not None and value.strip() != ""
 
-            category = raw_row["category"]
-            if category not in ALLOWED_CATEGORIES:
+            item_id = raw_row.get("item_id") or ""
+            if has_value("item_id"):
+                if item_id != item_id.lower() or any(
+                    char.isspace() for char in item_id
+                ):
+                    row_errors.append(
+                        f"Row {row_number}: 'item_id' must be lowercase with no spaces (got {item_id!r})."
+                    )
+                elif item_id in seen_ids:
+                    first_row = seen_ids[item_id]
+                    row_errors.append(
+                        f"Row {row_number}: duplicate 'item_id' {item_id!r} (first seen on row {first_row})."
+                    )
+                else:
+                    seen_ids[item_id] = row_number
+
+            category = raw_row.get("category") or ""
+            if has_value("category") and category not in ALLOWED_CATEGORIES:
                 allowed_text = ", ".join(sorted(ALLOWED_CATEGORIES))
                 row_errors.append(
                     f"Row {row_number}: invalid 'category' {category!r}. Allowed: {allowed_text}."
                 )
 
-            color = raw_row["color"]
-            if (
+            color = raw_row.get("color") or ""
+            if has_value("color") and (
                 color != color.lower()
                 or color.strip() != color
                 or "," in color
@@ -280,27 +297,35 @@ def load_wardrobe(csv_path: Path | str) -> list[Item]:
                     f"Row {row_number}: 'color' must be a single lowercase color name (got {color!r})."
                 )
 
-            fabric = raw_row["fabric"]
-            if fabric != fabric.lower() or fabric.strip() != fabric:
+            fabric = raw_row.get("fabric") or ""
+            if has_value("fabric") and (
+                fabric != fabric.lower() or fabric.strip() != fabric
+            ):
                 row_errors.append(
                     f"Row {row_number}: 'fabric' must be lowercase without leading/trailing spaces (got {fabric!r})."
                 )
 
-            seasons, season_error = _parse_tag_list(
-                raw_row["season"], ALLOWED_SEASONS, "season", row_number
-            )
-            if season_error:
-                row_errors.append(season_error)
+            seasons: tuple[str, ...] | None = None
+            if has_value("season"):
+                seasons, season_error = _parse_tag_list(
+                    raw_row["season"], ALLOWED_SEASONS, "season", row_number
+                )
+                if season_error:
+                    row_errors.append(season_error)
 
-            occasions, occasion_error = _parse_tag_list(
-                raw_row["occasion"], ALLOWED_OCCASIONS, "occasion", row_number
-            )
-            if occasion_error:
-                row_errors.append(occasion_error)
+            occasions: tuple[str, ...] | None = None
+            if has_value("occasion"):
+                occasions, occasion_error = _parse_tag_list(
+                    raw_row["occasion"], ALLOWED_OCCASIONS, "occasion", row_number
+                )
+                if occasion_error:
+                    row_errors.append(occasion_error)
 
-            warmth, warmth_error = _parse_warmth(raw_row["warmth"], row_number)
-            if warmth_error:
-                row_errors.append(warmth_error)
+            warmth: int | None = None
+            if has_value("warmth"):
+                warmth, warmth_error = _parse_warmth(raw_row["warmth"], row_number)
+                if warmth_error:
+                    row_errors.append(warmth_error)
 
             if row_errors:
                 errors.extend(row_errors)
