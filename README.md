@@ -2,7 +2,7 @@
 
 A small, educational Python CLI project that suggests up to three explainable outfits — or packs a minimal multi-day capsule — from a **synthetic** wardrobe CSV.
 
-> **Status:** v0.2 rule-based baseline. Standard library only — no machine learning, no LLM, no external APIs, no web UI, and no real wardrobe data. This is an educational demo, not professional styling advice.
+> **Status:** ✅ Completed — v0.2 rule-based baseline (final). Standard library only — no machine learning, no LLM, no external APIs, no web UI, and no real wardrobe data. This is an educational demo, not professional styling advice.
 
 ## Why this project
 
