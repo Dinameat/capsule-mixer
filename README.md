@@ -1,5 +1,9 @@
 # Capsule Mixer
 
+**Created by Dina Torabi** — GitHub: [@Dinameat](https://github.com/Dinameat)
+
+> **Attribution:** This project was designed and built by Dina Torabi. If you reuse or adapt the code, please keep this credit and link back to [@Dinameat/capsule-mixer](https://github.com/Dinameat/capsule-mixer). Released under the [MIT License](LICENSE).
+
 A small, educational Python CLI project that suggests up to three explainable outfits — or packs a minimal multi-day capsule — from a **synthetic** wardrobe CSV.
 
 > **Status:** ✅ Completed — v0.2 rule-based baseline (final). Standard library only — no machine learning, no LLM, no external APIs, no web UI, and no real wardrobe data. This is an educational demo, not professional styling advice.
@@ -267,3 +271,7 @@ python3 -m unittest discover -s tests -v
 - **تست و CI:** `python3 -m unittest discover -s tests -v` به همراه `pyproject.toml` و `.github/workflows/ci.yml` برای اجرای خودکار `ruff` و تست‌ها روی Python 3.11 و 3.12.
 
 داده‌ها کاملاً ساختگی هستند و این نسخه صرفاً یک نمونهٔ آموزشی قاعده‌محور است، نه مشاورهٔ حرفه‌ای استایل.
+
+## Author & License
+
+Created by **Dina Torabi** ([@Dinameat](https://github.com/Dinameat)). Licensed under the [MIT License](LICENSE) — you may use and adapt it, including commercially, as long as the copyright notice and credit to Dina Torabi are kept.

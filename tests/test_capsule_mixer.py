@@ -1,4 +1,6 @@
-"""Unit tests for Capsule Mixer."""
+"""Unit tests for Capsule Mixer.
+Author: Dina Torabi (https://github.com/Dinameat)
+"""
 
 from __future__ import annotations
 
