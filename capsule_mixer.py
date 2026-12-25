@@ -6,8 +6,10 @@ for a chosen occasion and weather condition using the Python standard library.
 
 from __future__ import annotations
 
+from collections import Counter
 import csv
 from dataclasses import dataclass
+from itertools import product
 from pathlib import Path
 from typing import Sequence
 
@@ -20,6 +22,7 @@ REQUIRED_COLUMNS: tuple[str, ...] = (
     "occasion",
     "warmth",
 )
+REQUIRED_CATEGORIES: tuple[str, ...] = ("top", "bottom", "shoes")
 ALLOWED_CATEGORIES: frozenset[str] = frozenset(
     {"top", "bottom", "outerwear", "shoes", "accessory"}
 )
@@ -29,6 +32,37 @@ ALLOWED_SEASONS: frozenset[str] = frozenset(
 ALLOWED_OCCASIONS: frozenset[str] = frozenset(
     {"office", "casual", "smart-casual"}
 )
+
+WEATHER_TO_SEASONS: dict[str, tuple[str, ...]] = {
+    "hot": ("summer",),
+    "warm": ("spring", "summer"),
+    "mild": ("spring", "autumn"),
+    "cool": ("autumn",),
+    "cold": ("winter",),
+}
+WEATHER_TO_TARGET_WARMTH: dict[str, int] = {
+    "hot": 1,
+    "warm": 2,
+    "mild": 3,
+    "cool": 4,
+    "cold": 5,
+}
+# Documented convenience aliases so season queries from data_dictionary.md
+# (such as --weather summer) resolve cleanly to the nearest weather preset.
+SEASON_WEATHER_ALIASES: dict[str, str] = {
+    "spring": "mild",
+    "summer": "hot",
+    "autumn": "cool",
+    "winter": "cold",
+}
+OUTERWEAR_WEATHER: frozenset[str] = frozenset({"cool", "cold"})
+
+# Simple, editable baseline assumption used only for palette scoring.
+NEUTRAL_COLORS: frozenset[str] = frozenset(
+    {"white", "black", "navy", "beige", "cream", "brown", "camel"}
+)
+MAX_SAME_COLOR: int = 2
+MAX_OUTFITS: int = 3
 
 DEFAULT_DATA_PATH: Path = Path(__file__).resolve().parent / "data" / "wardrobe.csv"
 
@@ -289,3 +323,348 @@ def load_wardrobe(csv_path: Path | str) -> list[Item]:
         raise WardrobeValidationError(errors)
 
     return items
+
+
+@dataclass(frozen=True)
+class ScoreBreakdown:
+    """Transparent 10-point score breakdown for a candidate outfit."""
+
+    warmth_points: int
+    color_points: int
+    completeness_points: int
+    avg_warmth: float
+    target_warmth: int
+    accent_colors: tuple[str, ...]
+    unique_color_count: int
+
+    @property
+    def total(self) -> int:
+        """Total score out of 10."""
+        return self.warmth_points + self.color_points + self.completeness_points
+
+
+@dataclass(frozen=True)
+class Outfit:
+    """A single recommended outfit with its score breakdown and explanation."""
+
+    items: tuple[Item, ...]
+    score: ScoreBreakdown
+    reason: str
+    notes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class RecommendationResult:
+    """Result returned by the outfit engine for a single request."""
+
+    occasion: str
+    weather: str
+    seasons: tuple[str, ...]
+    target_warmth: int
+    outfits: tuple[Outfit, ...]
+    message: str | None = None
+    requested_weather: str | None = None
+
+
+def resolve_weather(raw_weather: str) -> str:
+    """Normalize a weather keyword or documented season alias."""
+    if raw_weather in WEATHER_TO_SEASONS:
+        return raw_weather
+    if raw_weather in SEASON_WEATHER_ALIASES:
+        return SEASON_WEATHER_ALIASES[raw_weather]
+    allowed = ", ".join(WEATHER_TO_SEASONS)
+    aliases = ", ".join(SEASON_WEATHER_ALIASES)
+    raise ValueError(
+        f"Invalid weather {raw_weather!r}. "
+        f"Choose from: {allowed} (season aliases: {aliases})."
+    )
+
+
+def has_valid_color_counts(
+    items: Sequence[Item],
+    max_same_color: int = MAX_SAME_COLOR,
+) -> bool:
+    """Return True if no color appears more than max_same_color times."""
+    counts = Counter(item.color for item in items)
+    return all(count <= max_same_color for count in counts.values())
+
+
+def score_outfit(items: Sequence[Item], weather: str) -> ScoreBreakdown:
+    """Score an outfit out of 10 using visible, editable baseline rules.
+
+    Points breakdown (max 10):
+    - Warmth match (0-4): closeness of average item warmth to target warmth.
+    - Color harmony (0-4): prefers neutrals plus at most one accent color.
+    - Completeness (0-2): required core (1) + weather-appropriate layering (1).
+    """
+    target_warmth = WEATHER_TO_TARGET_WARMTH[weather]
+    avg_warmth = sum(item.warmth for item in items) / len(items)
+    warmth_diff = abs(avg_warmth - target_warmth)
+
+    if warmth_diff <= 0.5:
+        warmth_points = 4
+    elif warmth_diff <= 1.0:
+        warmth_points = 3
+    elif warmth_diff <= 1.5:
+        warmth_points = 2
+    elif warmth_diff <= 2.5:
+        warmth_points = 1
+    else:
+        warmth_points = 0
+
+    unique_colors = sorted({item.color for item in items})
+    accent_colors = tuple(
+        color for color in unique_colors if color not in NEUTRAL_COLORS
+    )
+    if len(accent_colors) <= 1 and len(unique_colors) <= 3:
+        color_points = 4
+    elif len(accent_colors) <= 1:
+        color_points = 3
+    elif len(accent_colors) == 2:
+        color_points = 1
+    else:
+        color_points = 0
+
+    categories = {item.category for item in items}
+    has_core = all(category in categories for category in REQUIRED_CATEGORIES)
+    has_outerwear = "outerwear" in categories
+    needs_outerwear = weather in OUTERWEAR_WEATHER
+
+    completeness_points = 1 if has_core else 0
+    if (needs_outerwear and has_outerwear) or (
+        not needs_outerwear and not has_outerwear
+    ):
+        completeness_points += 1
+
+    return ScoreBreakdown(
+        warmth_points=warmth_points,
+        color_points=color_points,
+        completeness_points=completeness_points,
+        avg_warmth=round(avg_warmth, 2),
+        target_warmth=target_warmth,
+        accent_colors=accent_colors,
+        unique_color_count=len(unique_colors),
+    )
+
+
+def build_reason(
+    items: Sequence[Item],
+    occasion: str,
+    weather: str,
+    score: ScoreBreakdown,
+) -> str:
+    """Build a short, plain-language explanation for a suggested outfit."""
+    categories = {item.category for item in items}
+    if len(score.accent_colors) == 0:
+        palette_text = "all-neutral palette"
+    elif len(score.accent_colors) == 1:
+        palette_text = f"neutral palette with one accent ({score.accent_colors[0]})"
+    else:
+        palette_text = f"mixed palette ({len(score.accent_colors)} accents)"
+
+    warmth_text = (
+        f"average warmth {score.avg_warmth:g}/5 vs target {score.target_warmth}/5"
+    )
+    if weather in OUTERWEAR_WEATHER and "outerwear" in categories:
+        layer_text = "includes matching outerwear"
+    elif weather in OUTERWEAR_WEATHER:
+        layer_text = "lighter than ideal (no matching outerwear)"
+    elif "accessory" in categories:
+        layer_text = "includes an optional accessory"
+    else:
+        layer_text = "light core set"
+
+    return (
+        f"{occasion.capitalize()} pieces for {weather} weather: "
+        f"{palette_text}, {warmth_text}, {layer_text}."
+    )
+
+
+def _rank_key(outfit: Outfit) -> tuple[int, int, int, int, tuple[str, ...]]:
+    """Deterministic sort key: highest score first, then item IDs."""
+    return (
+        -outfit.score.total,
+        -outfit.score.warmth_points,
+        -outfit.score.color_points,
+        -outfit.score.completeness_points,
+        tuple(item.item_id for item in outfit.items),
+    )
+
+
+def recommend_outfits(
+    items: Sequence[Item],
+    occasion: str,
+    weather: str,
+    max_outfits: int = MAX_OUTFITS,
+) -> RecommendationResult:
+    """Recommend up to max_outfits distinct outfits for occasion and weather."""
+    requested_weather = weather
+    weather = resolve_weather(weather)
+
+    seasons = WEATHER_TO_SEASONS[weather]
+    target_warmth = WEATHER_TO_TARGET_WARMTH[weather]
+    seasons_text = "/".join(seasons)
+
+    if not items:
+        return RecommendationResult(
+            occasion=occasion,
+            weather=weather,
+            seasons=seasons,
+            target_warmth=target_warmth,
+            outfits=(),
+            message="No items in the wardrobe CSV. Add synthetic items before requesting outfits.",
+            requested_weather=requested_weather,
+        )
+
+    occasion_matches = [item for item in items if item.matches_occasion(occasion)]
+    if not occasion_matches:
+        return RecommendationResult(
+            occasion=occasion,
+            weather=weather,
+            seasons=seasons,
+            target_warmth=target_warmth,
+            outfits=(),
+            message=(
+                f"No items match the '{occasion}' occasion. "
+                f"Add items tagged with '{occasion}' or 'all'."
+            ),
+            requested_weather=requested_weather,
+        )
+
+    matching_items = [
+        item for item in occasion_matches if item.matches_season(seasons)
+    ]
+    if not matching_items:
+        return RecommendationResult(
+            occasion=occasion,
+            weather=weather,
+            seasons=seasons,
+            target_warmth=target_warmth,
+            outfits=(),
+            message=(
+                f"No items match both the '{occasion}' occasion and "
+                f"'{weather}' weather (season: {seasons_text})."
+            ),
+            requested_weather=requested_weather,
+        )
+
+    by_category: dict[str, list[Item]] = {
+        category: [] for category in ALLOWED_CATEGORIES
+    }
+    for item in matching_items:
+        by_category[item.category].append(item)
+
+    for category_items in by_category.values():
+        category_items.sort(key=lambda item: item.item_id)
+
+    missing_categories = [
+        category for category in REQUIRED_CATEGORIES if not by_category[category]
+    ]
+    if missing_categories:
+        missing_text = ", ".join(missing_categories)
+        return RecommendationResult(
+            occasion=occasion,
+            weather=weather,
+            seasons=seasons,
+            target_warmth=target_warmth,
+            outfits=(),
+            message=(
+                f"Missing required category for '{occasion}' in '{weather}' "
+                f"weather (season: {seasons_text}): {missing_text}."
+            ),
+            requested_weather=requested_weather,
+        )
+
+    tops = by_category["top"]
+    bottoms = by_category["bottom"]
+    shoes_list = by_category["shoes"]
+    outerwear_list = by_category["outerwear"]
+    accessory_list = by_category["accessory"]
+    needs_outerwear = weather in OUTERWEAR_WEATHER
+
+    best_per_core: list[Outfit] = []
+    for top, bottom, shoes in product(tops, bottoms, shoes_list):
+        if needs_outerwear and outerwear_list:
+            outer_choices: list[Item | None] = list(outerwear_list)
+        else:
+            outer_choices = [None]
+
+        accessory_choices: list[Item | None] = [None, *accessory_list]
+        candidates_for_core: list[Outfit] = []
+
+        for outer, accessory in product(outer_choices, accessory_choices):
+            chosen = [top, bottom, shoes]
+            notes: list[str] = []
+            if outer is not None:
+                chosen.append(outer)
+            elif needs_outerwear:
+                notes.append(
+                    "Lighter than ideal: no matching outerwear found for this request."
+                )
+            if accessory is not None:
+                chosen.append(accessory)
+
+            if not has_valid_color_counts(chosen):
+                continue
+
+            score = score_outfit(chosen, weather)
+            reason = build_reason(chosen, occasion, weather, score)
+            candidates_for_core.append(
+                Outfit(
+                    items=tuple(chosen),
+                    score=score,
+                    reason=reason,
+                    notes=tuple(notes),
+                )
+            )
+
+        # If cool/cold outerwear broke the color rule for this core, try without it.
+        if not candidates_for_core and needs_outerwear and outerwear_list:
+            for accessory in accessory_choices:
+                chosen = [top, bottom, shoes]
+                if accessory is not None:
+                    chosen.append(accessory)
+                if not has_valid_color_counts(chosen):
+                    continue
+                score = score_outfit(chosen, weather)
+                reason = build_reason(chosen, occasion, weather, score)
+                candidates_for_core.append(
+                    Outfit(
+                        items=tuple(chosen),
+                        score=score,
+                        reason=reason,
+                        notes=(
+                            "Lighter than ideal: matching outerwear exceeded the color-repeat limit.",
+                        ),
+                    )
+                )
+
+        if candidates_for_core:
+            candidates_for_core.sort(key=_rank_key)
+            best_per_core.append(candidates_for_core[0])
+
+    if not best_per_core:
+        return RecommendationResult(
+            occasion=occasion,
+            weather=weather,
+            seasons=seasons,
+            target_warmth=target_warmth,
+            outfits=(),
+            message=(
+                f"Matching top, bottom, and shoes exist for '{occasion}' in "
+                f"'{weather}' weather, but every combination repeats a color "
+                f"more than {MAX_SAME_COLOR} times."
+            ),
+            requested_weather=requested_weather,
+        )
+
+    best_per_core.sort(key=_rank_key)
+    selected = tuple(best_per_core[:max_outfits])
+    return RecommendationResult(
+        occasion=occasion,
+        weather=weather,
+        seasons=seasons,
+        target_warmth=target_warmth,
+        outfits=selected,
+        requested_weather=requested_weather,
+    )
